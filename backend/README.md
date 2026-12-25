@@ -31,3 +31,14 @@ TEST_ADMIN_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres u
    `실측 x 여유율` 과 `min_request_limit`/`min_task_limit` 중 **큰 값** 이상으로 잡는다.
 3. `request`, 해당 작업, `daily`, `monthly` 를 모두 `--calibrated` 로 확정해야 일반 호출이 열린다.
 4. 1회성 추가 허용량(`--one-time-override-tokens`)은 부여한 날·달이 지나면 사라진다.
+
+## 문서 처리와 개인정보 탐지
+
+- `app/ingestion/parsers.py`: PDF·DOCX·MD·TXT → 정규화 텍스트. 스캔 PDF 는 422, HWP 등은 415.
+- `app/ingestion/legal_chunker.py`: 조·항·호·특약·별표 인용 단위와 검색 청크.
+- `app/citations/verifier.py`: LLM 이 낸 인용을 기준본과 글자 단위로 대조한다.
+- `app/pii/`: 탐지 엔진, 가명 치환, 검수 중 원본 임시 보관소(메모리, 30분).
+
+이름 탐지용 로컬 NER 모델이 아직 정해지지 않아 `PiiEngine.from_config()` 는 항상
+`PiiEngineUnavailableError` 를 낸다. 모델은 `evals/pii_benchmark.json` 으로 비교해 확정한다
+(기준: 재현율 98% 이상, 정밀도 90% 이상).

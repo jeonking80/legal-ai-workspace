@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+import io
+
+import docx
+import pytest
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+from reportlab.pdfgen import canvas
+
+from app.ingestion import parsers
+from app.ingestion.parsers import parse_file
+
+
+def _pdf(*pages: str) -> bytes:
+    pdfmetrics.registerFont(UnicodeCIDFont("HYSMyeongJo-Medium"))
+    out = io.BytesIO()
+    c = canvas.Canvas(out)
+    for page in pages:
+        c.setFont("HYSMyeongJo-Medium", 12)
+        for i, line in enumerate(page.split("\n")):
+            c.drawString(50, 780 - 20 * i, line)
+        c.showPage()
+    c.save()
+    return out.getvalue()
+
+
+BODY = (
+    "제1조(목적) 이 계약은 가상 주택의 임대차에 관한 사항을 정한다.\n임대인은 주택을 인도한다. " * 2
+)
+
+
+def test_pdf_text_layer() -> None:
+    parsed = parse_file("계약서.PDF", _pdf(BODY))
+    assert "가상 주택의 임대차" in parsed.text and not parsed.warnings
+
+
+@pytest.mark.parametrize("pages", [[""], ["", ""], ["짧은 글"]])
+def test_scanned_pdf_is_rejected(pages: list[str]) -> None:
+    with pytest.raises(parsers.ScannedPdfUnsupportedError) as e:
+        parse_file("a.pdf", _pdf(*pages))
+    assert e.value.http_status == 422
+
+
+def test_partially_scanned_pdf_warns() -> None:
+    parsed = parse_file("a.pdf", _pdf(BODY * 3, ""))
+    assert "2" in parsed.warnings[0]
+
+
+@pytest.mark.parametrize("name", ["a.hwp", "a.hwpx", "a.doc", "a", "a.pdf.exe"])
+def test_unsupported_extension(name: str) -> None:
+    with pytest.raises(parsers.UnsupportedFileFormatError) as e:
+        parse_file(name, b"x")
+    assert e.value.http_status == 415
+
+
+@pytest.mark.parametrize("name", ["a.pdf", "a.docx"])
+def test_corrupt_files(name: str) -> None:
+    with pytest.raises(parsers.UnreadableFileError):
+        parse_file(name, b"%PDF-1.7 broken" if name == "a.pdf" else b"PK broken")
+
+
+def test_docx_keeps_table_position() -> None:
+    d = docx.Document()
+    d.add_paragraph("앞 문단")
+    t = d.add_table(rows=1, cols=3)
+    t.cell(0, 0).text = "임대인"
+    t.cell(0, 1).merge(t.cell(0, 2)).text = "가상인"
+    d.add_paragraph("뒤 문단")
+    out = io.BytesIO()
+    d.save(out)
+    assert parse_file("a.docx", out.getvalue()).text == "앞 문단\n임대인 | 가상인\n뒤 문단"
+
+
+def test_text_encodings_and_normalization() -> None:
+    assert parse_file("a.txt", "보증금 반환".encode("cp949")).text == "보증금 반환"
+    assert parse_file("a.md", "\ufeff가\u200b나\r\n\u1112\u1161\u11ab".encode()).text == "가나\n한"
+    with pytest.raises(parsers.UnreadableFileError):
+        parse_file("a.txt", b"  \n ")
+
+
+def test_size_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(parsers, "MAX_FILE_BYTES", 3)
+    with pytest.raises(parsers.FileTooLargeError):
+        parse_file("a.txt", b"1234")
