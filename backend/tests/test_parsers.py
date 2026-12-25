@@ -99,6 +99,22 @@ def test_size_limit(monkeypatch: pytest.MonkeyPatch) -> None:
         parse_file("a.txt", b"1234")
 
 
+def test_lost_paragraph_breaks_are_restored() -> None:
+    from app.ingestion.parsers import _restore_breaks
+
+    text = (
+        "청구한다. 제5조(해제) 갑은 제4조(목적)에 따라 한다. [특약사항]\n"
+        "Ÿ 하나로 한다. Ÿ 둘로 한다."
+    )
+    assert _restore_breaks(text).split("\n") == [
+        "청구한다.",
+        "제5조(해제) 갑은 제4조(목적)에 따라 한다.",
+        "[특약사항]",
+        "• 하나로 한다.",
+        "• 둘로 한다.",
+    ]
+
+
 def test_docx_header_table_is_reported() -> None:
     d = docx.Document()
     d.add_paragraph("임대차 계약서 본문입니다.")

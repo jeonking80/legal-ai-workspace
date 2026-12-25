@@ -150,13 +150,18 @@ def _sections(text: str, doc_type: str) -> list[_Section]:
         # 당사자·목적물 표시는 대개 제1조 앞에 있다.
         sections.append(_Section("전문", 0, 0, events[0][0]))
     prefix, last, addenda, heading = "", (0, 0), 0, ""
+    seen: set[tuple[int, int]] = set()
     appendix = {"별표": 0, "별지": 0}
     open_section: _Section | None = None
     for start, end, kind, number in events:
         if kind == "article":
-            if number <= last:
+            # 표가 섞인 계약서 PDF 는 제2조가 제1조보다 먼저 나오기도 한다. 처음 보는 번호이고
+            # 괄호 제목이 있으면 순서가 달라도 조항으로 인정한다.
+            titled = doc_type == "contract" and text[end - 1] == ")" and number not in seen
+            if number <= last and not titled:
                 continue  # 줄 첫머리에 온 본문 속 참조
-            last = number
+            last = max(last, number)
+            seen.add(number)
             label = prefix + f"제{number[0]}조" + (f"의{number[1]}" if number[1] else "")
             section = _Section(label, start, end, heading=heading)
         elif kind == "addenda":
@@ -258,7 +263,7 @@ def _special_clauses(text: str, section: _Section) -> list[_Part]:
 
 _ARTICLE_REF = r"제\d+조(?:의\d+)?(?:[ \t]?제\d+항)?(?:[ \t]?제\d+호)?"
 _REF = re.compile(
-    r"(?:「(?P<law>[^」\n]+)」"
+    r"(?:[「｢](?P<law>[^」｣\n]+)[」｣]"
     r"|(?P<same>같은 법|동법)(?P<sub>[ \t]?시행(?:령|규칙))?"
     # 시행령은 모법을 `「…법」(이하 “법”이라 한다)`로 정의한 뒤 `법 제14조`라고 쓴다.
     r"|(?<![가-힣])(?<!이 )(?P<parent>법)(?=[ \t]제)"
@@ -266,14 +271,14 @@ _REF = re.compile(
     r"|(?P<bare>(?:[가-힣]{2,}법|민법|상법|형법)(?:률)?(?:[ \t]시행(?:령|규칙))?))?[ \t]*"
     r"(?:\(이하 [^)\n]*\)[ \t]*)?"
     rf"(?P<ref>{_ARTICLE_REF})"
-    r"|「(?P<only>[^」\n]+)」"
+    r"|[「｢](?P<only>[^」｣\n]+)[」｣]"
 )
 # 앞 조문과 이어지는 나열: `「타법」 제6조, 제7조 및 제10조부터 제12조까지`
 _LISTING = re.compile(
     r"(?:[\s,·ㆍ]|\([^)\n]*\)|및|또는|내지|부터|까지|와|과|중|제\d+[항호](?:의\d+)?"
     r"|같은 [조항]|본문|단서|[전후]단|각 호|에 대한 부분)*"
 )
-_PARENT_LAW = re.compile(r"「([^」\n]+)」[ \t]*\(이하 [“\"]법[”\"]이라 한다\)")
+_PARENT_LAW = re.compile(r"[「｢]([^」｣\n]+)[」｣][ \t]*\(이하 [“\"]법[”\"]이라 한다\)")
 
 
 def _cross_references(

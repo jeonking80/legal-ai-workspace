@@ -84,6 +84,18 @@ def _drop_page_number(page: str) -> str:
     return "\n".join(lines)
 
 
+# 한글에서 만든 PDF 는 문단 사이 줄바꿈이 사라져 `…한다. 제5조(해제) …`처럼 이어지곤 한다.
+_LOST_BREAK = re.compile(
+    r"(?<=[.)])[ \t]+(?=제\d+조(?:의\d+)?\([^)\n]{1,30}\)(?!에|의|를|을|및|와|과|부터|까지)"
+    r"|\[특약사항\]|•[ \t])"
+)
+
+
+def _restore_breaks(text: str) -> str:
+    # Symbol 글꼴의 글머리표가 `Ÿ`(U+0178)로 나온다.
+    return _LOST_BREAK.sub("\n", text.replace("\u0178 ", "• "))
+
+
 def _pdfium_pages(data: bytes) -> list[str]:
     pdf = pdfium.PdfDocument(data)
     try:
@@ -129,7 +141,7 @@ def _parse_pdf(data: bytes) -> ParsedFile:
     warnings = (
         [f"글자가 거의 없는 쪽: {', '.join(sparse)} (스캔 이미지일 수 있음)"] if sparse else []
     )
-    return ParsedFile("\n".join(map(_drop_page_number, pages)), warnings)
+    return ParsedFile(_restore_breaks("\n".join(map(_drop_page_number, pages))), warnings)
 
 
 def _docx_blocks(parent: DocxDocument | _Cell) -> Iterator[str]:

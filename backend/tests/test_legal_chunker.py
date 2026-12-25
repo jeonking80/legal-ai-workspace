@@ -212,3 +212,20 @@ def test_listing_survives_inserted_phrases() -> None:
     refs = chunk_document(text, "statute", "s").chunks[0].cross_references
     assert all(r["ref"].startswith("「민사집행법」") for r in refs)
     assert {"「민사집행법」 제289조", "「민사집행법」 제291조"} <= {r["ref"] for r in refs}
+
+
+def test_contract_articles_out_of_order_are_kept() -> None:
+    text = (
+        "제2조(기간) 2년으로 한다.\n제3조(수리) 임대인이 한다.\n제1조(보증금) 일억원으로 한다.\n"
+        "제4조(사용) 다음과 같다.\n제3조(수리)에 따라 정한다."
+    )
+    units = {u.article_no: u.content for u in chunk_document(text, "contract", "c").units}
+    assert list(units) == ["제2조", "제3조", "제1조", "제4조"]
+    assert units["제4조"].endswith("제3조(수리)에 따라 정한다.")
+
+
+def test_halfwidth_brackets_name_a_law() -> None:
+    text = "제1조(갱신) ｢주택임대차보호법｣ 제6조의3에 따른다."
+    refs = chunk_document(text, "contract", "c", {"주택임대차보호법": "act"}).chunks[0]
+    assert refs.cross_references[0]["ref"] == "「주택임대차보호법」 제6조의3"
+    assert refs.cross_references[0]["in_corpus"] is True

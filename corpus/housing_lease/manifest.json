@@ -32,6 +32,17 @@
       "phase": 1,
       "path": "statutes/civil_act_lease_excerpt.txt",
       "sha256": "707f6ee6ddcc728f2f97387cf1ed8bab571e8519063b03c7b0de7a1c2de63ec9"
+    },
+    {
+      "doc_key": "kr-moj-housing-lease-contract",
+      "doc_type": "contract",
+      "title": "주택임대차표준계약서",
+      "source": "법무부 https://www.moj.go.kr/bbs/moj/118/575868/artclView.do (공공누리 제1유형)",
+      "effective_date": "2023-10-06",
+      "version": "2023. 10. 6. 개정",
+      "phase": 1,
+      "path": "templates/standard_housing_lease_contract.txt",
+      "sha256": "0a0d7c0e2b7d3d458ef188f6c50404b9ed1b91716bed88f0df60352a08766312"
     }
   ]
 }
