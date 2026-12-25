@@ -18,7 +18,8 @@ from app.core.audit import write_audit
 from app.core.auth import CurrentUser
 from app.core.errors import AppError
 from app.db.models import QaMessage, QaSession
-from app.ingestion.documents import check_selectable
+from app.ingestion.documents import check_selectable, reject_unmasked
+from app.ingestion.parsers import normalize
 from app.llm.gateway import LLMGateway
 from app.llm.types import LLMRequest, Message, Purpose, TaskScope
 from app.pii.engine import PiiEngine, PiiSpan, mask
@@ -26,6 +27,8 @@ from app.retrieval.search import HybridRetriever, RetrievalResult, RetrievedChun
 
 PROMPT_VERSION = "qa-v1"
 MAX_OUTPUT_TOKENS = 4_000
+# 덧붙는 법령 용어까지 합쳐 임베딩 한도(512토큰)에 드는 길이
+MAX_QUESTION_CHARS = 600
 
 SYSTEM_PROMPT = """\
 당신은 한국 주택임대차 실무자를 돕는 법률 자료 분석 보조자입니다.
@@ -128,14 +131,20 @@ class QaService:
     async def prepare_question(
         self, pii: PiiEngine, question: str, confirmed: Sequence[PiiSpan] | None
     ) -> str:
-        """confirmed=None: 자동 탐지 0건일 때만 통과. 목록이 오면 사용자가 확인한 구간을 가린다."""
+        """confirmed=None: 자동 탐지 0건일 때만 통과. 목록이 오면 사용자가 확인한 구간을 가린다.
+
+        구간 위치는 normalize() 를 거친 질문 기준이다.
+        """
+        question = normalize(question)
         if confirmed is None:
             if await asyncio.to_thread(pii.detect, question):
                 raise PiiConfirmationRequiredError(
                     "질문에 개인정보로 보이는 내용이 있습니다. 가릴 부분을 확인해 주세요"
                 )
             confirmed = []
-        return mask_question(question, confirmed)
+        masked = mask_question(question, confirmed)
+        reject_unmasked(masked)
+        return masked
 
     async def ask(
         self,

@@ -2,19 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from starlette.datastructures import UploadFile
 
 from app.api.deps import SESSION_COOKIE, ServicesDep, UserDep, WorkerDep
 from app.core import auth
 from app.core.errors import AppError
 from app.ingestion.documents import UploadType
-from app.ingestion.parsers import MAX_FILE_BYTES, FileTooLargeError
+from app.ingestion.parsers import MAX_FILE_BYTES, FileTooLargeError, normalize
 from app.pii.engine import PiiKind, PiiSpan
-from app.qa.service import QaResult
+from app.qa.service import MAX_QUESTION_CHARS, QaResult
 
 router = APIRouter(prefix="/api")
 # 멀티파트 경계·헤더 여유분
@@ -149,7 +149,11 @@ async def get_document(document_id: uuid.UUID, user: UserDep, svc: ServicesDep) 
 
 
 class QuestionBody(_Body):
-    question: str = Field(min_length=2, max_length=2_000)
+    question: Annotated[
+        str,
+        BeforeValidator(lambda v: normalize(v) if isinstance(v, str) else v),
+        Field(min_length=2, max_length=MAX_QUESTION_CHARS),
+    ]
 
 
 class AskBody(QuestionBody):
@@ -164,7 +168,8 @@ async def check_pii(body: QuestionBody, _: WorkerDep, svc: ServicesDep) -> dict[
     def detect() -> list[PiiSpan]:
         return svc.pii().detect(body.question)
 
-    return {"spans": _spans(await asyncio.to_thread(detect))}
+    # 구간 위치는 함께 돌려주는 question(정규화된 글) 기준이다.
+    return {"question": body.question, "spans": _spans(await asyncio.to_thread(detect))}
 
 
 @router.post("/qa/ask")

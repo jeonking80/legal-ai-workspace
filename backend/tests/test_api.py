@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import re
+import unicodedata
 import uuid
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -494,11 +495,51 @@ async def test_question_with_pii_needs_confirmation(api: Api, owner: AsyncEngine
     assert "홍길동" not in api.provider.prompts[0]
     assert "홍길동" not in str(await rows(owner, "SELECT * FROM qa_messages"))
 
-    # 사용자가 확인 창에서 번호를 빼더라도 게이트웨이가 마지막으로 막는다.
-    phone = {"question": "보증금 증액 한도 010-1234-5678", "pii_spans": []}
-    last = await kim.post("/api/qa/ask", json=phone)
-    assert (last.status_code, last.json()["code"]) == (422, "PII_LEAK_BLOCKED")
-    assert len(api.provider.prompts) == 1
+
+@pytest.mark.parametrize("topic", ["보증금 증액 한도", "오늘 서울 날씨"])
+async def test_unmasked_number_is_refused_before_any_storage(
+    api: Api, owner: AsyncEngine, topic: str
+) -> None:
+    """LLM 을 부르지 않는 보류 경로는 게이트웨이 검사도 거치지 않는다."""
+    kim = await api.client("kim")
+    question = f"{topic} 900101-1234567 010-1234-5678 hong@example.com"
+    res = await kim.post("/api/qa/ask", json={"question": question, "pii_spans": []})
+    assert (res.status_code, res.json()["code"]) == (422, "UNMASKED_PII")
+    assert "010" not in res.text
+    assert await rows(owner, "SELECT 1 FROM qa_messages") == []
+    assert api.provider.prompts == []
+
+
+@pytest.mark.parametrize("separator", ["", "\u200b"])
+async def test_decomposed_hangul_does_not_hide_names(
+    api: Api, owner: AsyncEngine, separator: str
+) -> None:
+    def disguise(text_in: str) -> str:
+        return separator.join(unicodedata.normalize("NFD", text_in))
+
+    kim = await api.client("kim")
+    review = await upload(kim, disguise("홍길동 계약서") + ".txt")
+    assert review["title"] == "홍길동 계약서"
+    assert [s["kind"] for s in review["title_spans"]] == ["인물"]
+
+    raw = disguise("홍길동이 보증금 증액을 요구합니다")
+    assert (await kim.post("/api/qa/ask", json={"question": raw})).status_code == 409
+    checked = (await kim.post("/api/qa/check-pii", json={"question": raw})).json()
+    span = checked["spans"][0]
+    assert checked["question"][span["start"] : span["end"]] == "홍길동"
+    res = await kim.post("/api/qa/ask", json={"question": raw, "pii_spans": checked["spans"]})
+    assert res.json()["question_masked"] == "[질문:인물A]이 보증금 증액을 요구합니다"
+
+
+async def test_meaningless_question_abstains_without_llm(api: Api) -> None:
+    api.svc.qa._retriever.config = api.svc.qa._retriever.config.model_copy(
+        update={"min_cosine": 0.0}
+    )
+    kim = await api.client("kim")
+    for question in ("???", "경우", "[인물A]"):
+        body = (await kim.post("/api/qa/ask", json={"question": question})).json()
+        assert body["answer"]["abstain_reason"] == "LOW_RETRIEVAL_CONFIDENCE"
+    assert api.provider.prompts == []
 
 
 async def test_private_document_only_searched_when_selected(api: Api) -> None:
@@ -553,6 +594,14 @@ async def test_reingest_and_new_version(api: Api, owner: AsyncEngine, tmp_path: 
     assert "20분의 1" not in api.provider.prompts[0]
 
 
+async def test_reingest_keeps_ids_that_past_answers_point_to(
+    api: Api, owner: AsyncEngine, tmp_path: Path
+) -> None:
+    before = await rows(owner, "SELECT id FROM documents ORDER BY id")
+    await ingest_corpus(owner, tmp_path, Indexer(FakeEmbedder(), TOKENIZER), force=True)
+    assert await rows(owner, "SELECT id FROM documents ORDER BY id") == before
+
+
 async def test_changed_corpus_file_is_refused(owner: AsyncEngine, tmp_path: Path) -> None:
     write_corpus(tmp_path)
     (tmp_path / "act.txt").write_text(ACT + "제99조(조작) 바뀐 내용입니다.\n", encoding="utf-8")
@@ -584,6 +633,40 @@ async def test_runtime_account_cannot_tamper(api: Api, statement: str) -> None:
     with pytest.raises(ProgrammingError, match="permission denied"):
         async with api.svc.engine.begin() as conn:
             await conn.execute(text(statement))
+
+
+async def test_runtime_account_cannot_add_to_public_corpus(api: Api, owner: AsyncEngine) -> None:
+    kim = await api.client("kim")
+    mine = (await confirm(kim, await upload(kim))).json()["document_id"]
+    copies = {
+        "document_chunks": "id",
+        "citation_units": "id",
+        "embedding_segments": "id",
+        "chunk_citation_units": "",
+    }
+    for table, key in copies.items():
+        columns = [
+            r["column_name"]
+            for r in await rows(
+                owner,
+                "SELECT column_name FROM information_schema.columns "
+                f"WHERE table_schema='public' AND table_name='{table}' ORDER BY ordinal_position",
+            )
+        ]
+        chosen = ", ".join("gen_random_uuid()" if c == key else c for c in columns)
+        public = {
+            "document_chunks": "document_id <> :mine",
+            "citation_units": "document_id <> :mine",
+        }.get(table, "chunk_id IN (SELECT id FROM document_chunks WHERE document_id <> :mine)")
+        with pytest.raises(ProgrammingError, match="row-level security"):
+            async with api.svc.engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        f"INSERT INTO {table} ({', '.join(columns)}) "
+                        f"SELECT {chosen} FROM {table} WHERE {public} LIMIT 1"
+                    ),
+                    {"mine": mine},
+                )
 
 
 async def test_concurrent_confirm_stores_once(api: Api, owner: AsyncEngine) -> None:

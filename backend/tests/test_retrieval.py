@@ -6,12 +6,17 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.core.config import Settings
 from app.ingestion.legal_chunker import chunk_document
 from app.pii.engine import PiiKind, PiiSpan
-from app.qa.service import build_prompt, mask_question
+from app.qa.service import MAX_QUESTION_CHARS, build_prompt, mask_question
 from app.retrieval import embedding
 from app.retrieval.benchmark import RECALL_TARGET, measure
 from app.retrieval.config import RetrievalConfig
 from app.retrieval.corpus import corpus_laws, ingest_corpus, load_manifest
-from app.retrieval.embedding import E5Embedding, EmbeddingTokenLimitError, EmbeddingUnavailableError
+from app.retrieval.embedding import (
+    E5Embedding,
+    EmbeddingTokenLimitError,
+    EmbeddingUnavailableError,
+    Segment,
+)
 from app.retrieval.indexer import Indexer
 from app.retrieval.keywords import KeywordTokenizer
 from app.retrieval.search import HybridRetriever, RetrievedChunk
@@ -19,6 +24,17 @@ from app.retrieval.search import HybridRetriever, RetrievedChunk
 SETTINGS = Settings()
 CONFIG = RetrievalConfig.load(SETTINGS.config_dir)
 TOKENIZER = KeywordTokenizer()
+
+
+class NoEmbedding:
+    name = "none"
+
+    def embed_query(self, text: str) -> list[float]:
+        return []
+
+    def embed_passage(self, text: str) -> list[Segment]:
+        return []
+
 
 # 짧고 구어체여도 LLM 에 넘겨야 하는 질문 / 넘기지 않아도 되는 질문
 SHORT_QUESTIONS = (
@@ -105,6 +121,29 @@ async def test_recall_gate(e5: E5Embedding, owner: AsyncEngine, runtime: AsyncEn
         for question in UNRELATED_QUESTIONS:
             found = await retriever.search(conn, retriever.encode(question))
             assert not retriever.is_confident(found), question
+
+
+def test_every_legal_term_reaches_the_index() -> None:
+    """사전의 왼쪽은 실제 질문에서 걸리고, 오른쪽은 색인에 있는 낱말이어야 한다."""
+    vocabulary: set[str] = set()
+    for _, text in load_manifest(SETTINGS.corpus_dir):
+        vocabulary |= set(TOKENIZER.tokens(text))
+    retriever = HybridRetriever(CONFIG, NoEmbedding(), TOKENIZER)
+    for key, terms in CONFIG.legal_terms.items():
+        wanted = set(terms.split())
+        assert wanted and not wanted - vocabulary, (key, wanted - vocabulary)
+        # 동사는 활용형으로 묻는다.
+        for question in (key, f"집을 {key}면 어떻게 되나요?", f"집을 {key}고 싶어요"):
+            if any(wanted <= group for group in retriever.encode(question).token_groups):
+                break
+        else:
+            raise AssertionError(f"질문에서 걸리지 않는 낱말: {key}")
+
+
+def test_longest_question_fits_the_embedding_limit(e5: E5Embedding) -> None:
+    sentence = "임대인이 보증금을 돌려주지 않고 새 세입자를 구할 때까지 기다리라고 합니다. "
+    terms = " ".join(CONFIG.legal_terms.values())
+    e5.embed_query((sentence * 20)[:MAX_QUESTION_CHARS] + " " + terms)
 
 
 def test_question_tokens_do_not_collide_with_documents() -> None:

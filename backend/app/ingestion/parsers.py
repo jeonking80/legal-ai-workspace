@@ -24,6 +24,7 @@ from app.core.errors import AppError
 
 SUPPORTED = (".pdf", ".docx", ".md", ".txt")
 MAX_FILE_BYTES = 20 * 1024 * 1024
+MAX_TEXT_CHARS = 200_000  # 로컬 개인정보 탐지가 CPU 를 독차지하지 않는 범위(약 20초)
 _MAX_UNZIPPED_BYTES = 200 * 1024 * 1024
 _MIN_CHARS_PER_PAGE = 30
 _MIN_CHARS_TOTAL = 50
@@ -61,11 +62,12 @@ def _visible(text: str) -> int:
 
 
 def normalize(text: str) -> str:
-    """NFC, 줄바꿈 통일, 제어·폭 없는 문자 제거, 줄 끝 공백 제거."""
-    text = unicodedata.normalize("NFC", text)
+    """NFC, 줄바꿈 통일, 제어·폭 없는 문자 제거, 줄 끝 공백 제거. 두 번 적용해도 결과가 같다."""
     text = re.sub(r"\r\n?|\u2028|\u2029|\f|\v", "\n", text)
     text = text.replace("\u00a0", " ").replace("\u3000", " ")
     text = "".join(c for c in text if c in "\n\t" or unicodedata.category(c) not in {"Cc", "Cf"})
+    # 낱자 사이에 낀 폭 없는 문자를 먼저 없애야 글자가 합쳐져 개인정보 탐지에 걸린다.
+    text = unicodedata.normalize("NFC", text)
     text = re.sub(r"[ \t]+\n", "\n", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
@@ -210,4 +212,6 @@ def parse_file(filename: str, data: bytes) -> ParsedFile:
     text = normalize(parsed.text)
     if not text:
         raise UnreadableFileError("내용이 비어 있습니다")
+    if len(text) > MAX_TEXT_CHARS:
+        raise FileTooLargeError(f"본문은 {MAX_TEXT_CHARS:,}자까지 올릴 수 있습니다")
     return ParsedFile(text, parsed.warnings)

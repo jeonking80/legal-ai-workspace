@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import unicodedata
 
 import docx
 import pytest
@@ -9,7 +10,7 @@ from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfgen import canvas
 
 from app.ingestion import parsers
-from app.ingestion.parsers import parse_file
+from app.ingestion.parsers import FileTooLargeError, normalize, parse_file
 
 
 def _pdf(*pages: str) -> bytes:
@@ -124,3 +125,13 @@ def test_docx_header_table_is_reported() -> None:
     out = io.BytesIO()
     d.save(out)
     assert "머리글" in parse_file("a.docx", out.getvalue()).warnings[0]
+
+
+def test_normalize_is_stable_when_joiners_hide_syllables() -> None:
+    hidden = "\u200b".join(unicodedata.normalize("NFD", "홍길동"))
+    assert normalize(hidden) == "홍길동" == normalize(normalize(hidden))
+
+
+def test_overlong_text_is_refused() -> None:
+    with pytest.raises(FileTooLargeError):
+        parse_file("a.txt", ("가" * 99 + "\n").encode() * 2_001)

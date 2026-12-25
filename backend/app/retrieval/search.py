@@ -67,12 +67,18 @@ class HybridRetriever:
         self.config = config
         self._embedder = embedder
         self._tokenizer = tokenizer
+        # 낱말만 떼어 형태소 분석하면 `차임`→`차`처럼 깨지므로, 사전에는 색인에 있는 형태로 적는다.
+        self._terms = {k: v.split() for k, v in config.legal_terms.items()}
+        # 부사나 여러 형태소로 된 낱말은 토큰으로 나오지 않으므로 질문 글에서 직접 찾는다.
+        self._phrases = [k for k in self._terms if len(k) > 1 and tokenizer.tokens(k) != [k]]
 
     def encode(self, query: str) -> EncodedQuery:
         """CPU 작업. 작업 스레드에서 부른다."""
         tokens = dict.fromkeys(self._tokenizer.tokens(query))
-        terms = dict.fromkeys(w for t in tokens for w in self.config.legal_terms.get(t, "").split())
-        groups = [{t, *self.config.legal_terms.get(t, "").split()} for t in tokens]
+        groups = [{t, *self._terms.get(t, [])} for t in tokens]
+        phrases = [k for k in self._phrases if k in query and k not in tokens]
+        groups += [set(self._terms[k]) for k in phrases]
+        terms = dict.fromkeys(w for t in [*tokens, *phrases] for w in self._terms.get(t, []))
         return EncodedQuery(self._embedder.embed_query(" ".join([query, *terms])), groups)
 
     def is_confident(self, result: RetrievalResult) -> bool:
@@ -87,6 +93,8 @@ class HybridRetriever:
         self, conn: AsyncConnection, query: EncodedQuery, private_ids: Sequence[uuid.UUID] = ()
     ) -> RetrievalResult:
         """private_ids: 호출자가 열람 권한을 확인한 비공개 문서만 넘긴다."""
+        if not query.token_groups:  # `???`처럼 뜻 있는 낱말이 없으면 유사도도 의미가 없다
+            return RetrievalResult([], 0.0, 0.0)
         cfg = self.config
         scope = and_(
             Document.superseded_at.is_(None),
@@ -121,8 +129,6 @@ class HybridRetriever:
     async def _keyword_ranking(
         self, conn: AsyncConnection, query: EncodedQuery, scope: ColumnElement[bool]
     ) -> list[uuid.UUID]:
-        if not query.tokens:
-            return []
         # 토큰은 \w+ 만 남긴 것이라 따옴표·연산자가 섞이지 않는다.
         tsquery = func.to_tsquery("simple", " | ".join(f"'{t}'" for t in query.tokens))
         tsv = DocumentChunk.kiwi_tokens_tsv

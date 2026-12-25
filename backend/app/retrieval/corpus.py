@@ -86,7 +86,8 @@ async def ingest_corpus(
                 .where(Document.doc_key == entry.doc_key, Document.superseded_at.is_(None))
                 .values(superseded_at=func.now())
             )
-            document_id = uuid.uuid4()
+            # 같은 시행본을 다시 넣어도 과거 답변의 document_id 가 끊기지 않는다.
+            document_id = uuid.uuid5(uuid.NAMESPACE_URL, entry.id_prefix)
             await conn.execute(
                 insert(Document).values(
                     id=document_id,

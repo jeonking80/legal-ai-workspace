@@ -17,7 +17,7 @@ from app.core.audit import write_audit
 from app.core.auth import CurrentUser, ForbiddenError
 from app.core.errors import AppError
 from app.db.models import CitationUnitRow, Document
-from app.ingestion.parsers import parse_file
+from app.ingestion.parsers import normalize, parse_file
 from app.pii.engine import PiiEngine, PiiSpan, mask
 from app.pii.patterns import scan_kinds
 from app.pii.review_store import EphemeralReviewStore, ReviewSession
@@ -36,9 +36,11 @@ class UnmaskedPiiError(AppError):
     http_status = 422
 
 
-class EmptyDocumentTitleError(AppError):
-    code = "EMPTY_TITLE"
-    http_status = 422
+def reject_unmasked(*texts: str) -> None:
+    """가린 뒤에도 번호·이메일이 남아 있으면 저장·검색·LLM 호출 전에 막는다."""
+    left = sorted(set().union(*map(scan_kinds, texts)))
+    if left:
+        raise UnmaskedPiiError(f"가려지지 않은 개인정보가 있습니다: {', '.join(left)}")
 
 
 @dataclass(frozen=True)
@@ -57,7 +59,8 @@ class DocumentService:
         self, user: CurrentUser, pii: PiiEngine, filename: str, data: bytes
     ) -> PendingReview:
         # 파일명은 제목 초안으로만 쓰고, 본문과 똑같이 검수 대상으로 둔다.
-        title = re.sub(r"\.[^.]*$", "", re.split(r"[\\/]", filename)[-1]).replace("_", " ").strip()
+        stem = re.sub(r"\.[^.]*$", "", re.split(r"[\\/]", filename)[-1])
+        title = normalize(stem.replace("_", " "))
         parsed = await asyncio.to_thread(parse_file, filename, data)
         text_spans, title_spans = await asyncio.to_thread(
             lambda: (pii.detect(parsed.text), pii.detect(title))
@@ -83,9 +86,7 @@ class DocumentService:
             body = mask(session.original_text, text_spans)
             title = mask(session.original_title, title_spans)
             # 남겨 두면 이 문서를 쓰는 모든 질문이 LLM 게이트웨이에서 막히므로 저장 전에 돌려보낸다.
-            left = sorted(scan_kinds(body.text) | scan_kinds(title.text))
-            if left:
-                raise UnmaskedPiiError(f"가려지지 않은 개인정보가 있습니다: {', '.join(left)}")
+            reject_unmasked(body.text, title.text)
             document_id = uuid.uuid4()
             prefix = f"{doc_type}:{document_id}:v1"
             async with self._engine.connect() as conn:
