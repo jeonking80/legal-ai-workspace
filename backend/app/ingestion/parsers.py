@@ -69,6 +69,20 @@ def normalize(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+_PAGE_NUMBER = re.compile(
+    r"[ \t]*(?:-[ \t]*\d+[ \t]*(?:/[ \t]*\d+[ \t]*)?-|\d+[ \t]*/[ \t]*\d+)[ \t]*"
+)
+
+
+def _drop_page_number(page: str) -> str:
+    """쪽의 첫 줄·끝 줄에 있는 `- 2 / 4 -` 꼴 쪽 번호를 뺀다."""
+    lines = page.strip().splitlines()
+    for i in (-1, 0):
+        if lines and _PAGE_NUMBER.fullmatch(lines[i]):
+            lines.pop(i)
+    return "\n".join(lines)
+
+
 def _pdfium_pages(data: bytes) -> list[str]:
     pdf = pdfium.PdfDocument(data)
     try:
@@ -114,7 +128,7 @@ def _parse_pdf(data: bytes) -> ParsedFile:
     warnings = (
         [f"글자가 거의 없는 쪽: {', '.join(sparse)} (스캔 이미지일 수 있음)"] if sparse else []
     )
-    return ParsedFile("\n".join(pages), warnings)
+    return ParsedFile("\n".join(map(_drop_page_number, pages)), warnings)
 
 
 def _docx_blocks(parent: DocxDocument | _Cell) -> Iterator[str]:
@@ -143,8 +157,17 @@ def _parse_docx(data: bytes) -> ParsedFile:
         raise
     except Exception as err:  # python-docx 는 손상 파일에 여러 예외를 낸다
         raise UnreadableFileError("DOCX 를 열 수 없습니다(손상되었거나 암호가 걸려 있음)") from err
-    has_boxes = bool(document.element.body.xpath(".//w:txbxContent"))
-    return ParsedFile(text, ["글상자 안의 내용은 읽지 못했습니다"] if has_boxes else [])
+    warnings = []
+    if document.element.body.xpath(".//w:txbxContent"):
+        warnings.append("글상자 안의 내용은 읽지 못했습니다")
+    if any(
+        p.text.strip()
+        for section in document.sections
+        for part in (section.header, section.footer)
+        for p in part.paragraphs
+    ):
+        warnings.append("머리글·바닥글의 내용은 포함하지 않았습니다")
+    return ParsedFile(text, warnings)
 
 
 def _parse_text(data: bytes) -> ParsedFile:

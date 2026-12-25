@@ -95,8 +95,17 @@ _ARTICLE = {
 }
 _HEADING = re.compile(r"^[ \t]*제\s*\d+\s*[편장절관](?:의\d+)?(?=[ \t(]|$).*$", re.MULTILINE)
 _ADDENDA = re.compile(r"^[ \t]*부[ \t]*칙(?=[ \t<(\[]|$).*$", re.MULTILINE)
+# `별표 1과 같다`처럼 줄 첫머리에 온 본문 속 언급은 제외한다.
 _APPENDIX = re.compile(
-    r"^[ \t]*[\[<【(]?[ \t]*별[ \t]*표[ \t]*(\d+)?[ \t]*[\]>】)]?.*$", re.MULTILINE
+    r"^[ \t]*[\[<【(]?[ \t]*별[ \t]*([표지])[ \t]*+(\d+)?+"
+    r"(?!에|의|와|과|을|를|은|는|이|가|로|및).*$",
+    re.MULTILINE,
+)
+# 계약서 끝의 서명란. 특약에 섞이지 않게 끊는다.
+_CLOSING = re.compile(
+    r"^[ \t]*(?:본|위|이)[ \t]*계약을[ \t]*증명하기[ \t]*위하여.*$"
+    r"|^[ \t]*(?:\d{4})?[ \t]*년[ \t]*\d{0,2}[ \t]*월[ \t]*\d{0,2}[ \t]*일[ \t]*$",
+    re.MULTILINE,
 )
 _SPECIAL = re.compile(
     r"^[ \t]*[\[<【(]?[ \t]*특[ \t]*약[ \t]*(?:사[ \t]*항)?[ \t]*[\]>】)]?[ \t]*:?[ \t]*$",
@@ -109,7 +118,8 @@ _ITEM_MARK = re.compile(
     rf"(?:^|(?<=[){_CIRCLED}]))[ \t]*(\d+)(?:의(\d+))?\.(?=[ \t]*\D)", re.MULTILINE
 )
 _CLAUSE_MARK = re.compile(
-    rf"^[ \t]*(?:제?(\d+)[.):항][ \t]*|\((\d+)\)[ \t]*|([{_CIRCLED}])[ \t]*|[-·•][ \t]+)(?=\S)",
+    rf"^[ \t]*(?:제?(\d+)[.):항][ \t]*|\((\d+)\)[ \t]*|([{_CIRCLED}])[ \t]*"
+    r"|[-·•][ \t]+(?!\d+[ \t]*(?:/[ \t]*\d+[ \t]*)?-[ \t]*$))(?=\S)",
     re.MULTILINE,
 )
 _PROVISO = re.compile(
@@ -126,9 +136,10 @@ def _sections(text: str, doc_type: str) -> list[_Section]:
         events += [(m.start(), m.end(), "addenda", (0, 0)) for m in _ADDENDA.finditer(text)]
     else:
         events += [(m.start(), m.end(), "special", (0, 0)) for m in _SPECIAL.finditer(text)]
+        events += [(m.start(), m.end(), "closing", (0, 0)) for m in _CLOSING.finditer(text)]
     events += [(m.start(), m.end(), "heading", (0, 0)) for m in _HEADING.finditer(text)]
     events += [
-        (m.start(), m.end(), "appendix", (int(m[1] or 0), 0)) for m in _APPENDIX.finditer(text)
+        (m.start(), m.end(), "별" + m[1], (int(m[2] or 0), 0)) for m in _APPENDIX.finditer(text)
     ]
     events.sort()
 
@@ -136,7 +147,8 @@ def _sections(text: str, doc_type: str) -> list[_Section]:
     if events and text[: events[0][0]].strip() and doc_type == "contract":
         # 당사자·목적물 표시는 대개 제1조 앞에 있다.
         sections.append(_Section("전문", 0, 0, events[0][0]))
-    prefix, last, addenda, appendix = "", (0, 0), 0, 0
+    prefix, last, addenda = "", (0, 0), 0
+    appendix = {"별표": 0, "별지": 0}
     open_section: _Section | None = None
     for start, end, kind, number in events:
         if kind == "article":
@@ -149,9 +161,14 @@ def _sections(text: str, doc_type: str) -> list[_Section]:
             addenda += 1
             prefix, last = f"부칙{addenda}:", (0, 0)
             section = _Section(f"부칙{addenda}", start, end)
-        elif kind == "appendix":
-            appendix = number[0] or appendix + 1
-            section = _Section(f"별표{appendix}", start, end)
+        elif kind in appendix:
+            appendix[kind] = number[0] or appendix[kind] + 1
+            section = _Section(f"{kind}{appendix[kind]}", start, end)
+        elif kind == "closing":
+            # 날짜만 있는 줄은 특약 뒤에 올 때만 서명란의 시작으로 본다.
+            if open_section is None or open_section.label != "특약":
+                continue
+            section = _Section("서명란", start, start)
         elif kind == "special":
             section = _Section("특약", start, end, special=True)
         else:
@@ -236,10 +253,18 @@ def _special_clauses(text: str, section: _Section) -> list[_Part]:
 
 # ── 준용·참조 ────────────────────────────────────────────────────────────────
 
+_ARTICLE_REF = r"제\d+조(?:의\d+)?(?:[ \t]?제\d+항)?(?:[ \t]?제\d+호)?"
 _REF = re.compile(
-    r"(?:「(?P<law>[^」\n]+)」|(?P<same>같은 법|동법))?[ \t]*"
-    r"(?P<ref>제\d+조(?:의\d+)?(?:제\d+항)?(?:제\d+호)?)"
+    r"(?:「(?P<law>[^」\n]+)」"
+    r"|(?P<same>같은 법|동법)(?P<sub>[ \t]?시행(?:령|규칙))?"
+    # 계약서는 `주택임대차보호법 제6조의3`처럼 괄호 없이 쓴다. `이 법`은 해당하지 않는다.
+    r"|(?P<bare>(?:[가-힣]{2,}법|민법|상법|형법)(?:률)?(?:[ \t]시행(?:령|규칙))?))?[ \t]*"
+    rf"(?P<ref>{_ARTICLE_REF})"
     r"|「(?P<only>[^」\n]+)」"
+)
+# 앞 조문과 이어지는 나열: `「타법」 제6조, 제7조 및 제10조부터 제12조까지`
+_LISTING = re.compile(
+    r"(?:[\s,·ㆍ]|\([^)\n]*\)|및|또는|내지|부터|까지|와|과|제\d+[항호](?:의\d+)?)*"
 )
 
 
@@ -247,14 +272,18 @@ def _cross_references(
     text: str, start: int, end: int, own: str, articles: Collection[str], laws: Mapping[str, str]
 ) -> tuple[dict[str, Any], ...]:
     found: dict[tuple[str | None, str], dict[str, Any]] = {}
-    current_law: str | None = None
+    mentioned: str | None = None  # `같은 법`이 가리키는 법령
+    previous: tuple[int, str | None] | None = None  # 직전 조문의 (끝 위치, 법령)
     for m in _REF.finditer(text, start, end):
-        law = m["law"] or m["only"]
+        law = m["law"] or m["only"] or m["bare"]
         if law:
-            current_law = law
-        elif m["same"]:
-            law = current_law
-        ref = m["ref"] or ""
+            mentioned = law
+        elif m["same"] and mentioned:
+            law = mentioned + (f" {m['sub'].strip()}" if m["sub"] else "")
+        elif previous and _LISTING.fullmatch(text, previous[0], m.start()):
+            law = previous[1]
+        previous = (m.end(), law) if m["ref"] else None
+        ref = re.sub(r"[ \t]", "", m["ref"] or "")
         article = re.match(r"제\d+조(?:의\d+)?", ref)
         if law is None and article and article[0] == own.split(":")[-1]:
             continue
@@ -283,6 +312,18 @@ def _unit(
     para = next((n for n in numbers if n.endswith("항")), None)
     item = next((n for n in numbers if "호" in n), None)
     return CitationUnit(f"{id_prefix}:{path}", label, para, item, text[start:end], start, end)
+
+
+def _pack(groups: list[list[_Part]], limit: int) -> list[tuple[int, int]]:
+    """이웃한 항 묶음을 한도 안에서 합친다(`제5항에 따른 …` 같은 짧은 항이 홀로 남지 않게)."""
+    spans: list[tuple[int, int]] = []
+    for group in groups:
+        start, end = group[0].start, group[-1].end
+        if spans and end - spans[-1][0] <= limit:
+            spans[-1] = (spans[-1][0], end)
+        else:
+            spans.append((start, end))
+    return spans
 
 
 def _structured(
@@ -332,39 +373,42 @@ def _structured(
                     groups[-1].append(p)
                 else:
                     groups.append([p])
-        elif label != "전문":
+        elif label not in ("전문", "서명란"):
             section_units += [
                 _unit(text, id_prefix, label, i.start, i.end, i.number)
                 for i in _items(text, section.body, section.end)
             ]
-        units += section_units
 
-        def add_chunk(
-            start: int,
-            end: int,
-            lead: str,
-            current: _Section = section,
-            candidates: list[CitationUnit] = section_units,
-        ) -> None:
-            inside = [u for u in candidates if start <= u.char_start and u.char_end <= end]
+        lead = ""
+        spans = [(section.start, section.end)]
+        if len(whole.content) > MAX_ARTICLE_CHARS and len(groups) > 1:
+            head_end = _trim(text, section.start, paragraphs[0].start)[1]
+            lead = text[section.start : head_end] + "\n"
+            spans = _pack(groups, MAX_ARTICLE_CHARS - len(lead))
+            # 조 전체는 어느 청크에도 다 들어가지 않는다. 연결하면 프롬프트에 없던 항을 인용할 수
+            # 있게 되므로 빼고, 항보다 앞에 본문이 있을 때만 그 부분을 조 단위로 남긴다.
+            has_body = bool(text[section.body : head_end].strip())
+            section_units[:1] = (
+                [_unit(text, id_prefix, label, section.start, head_end)] if has_body else []
+            )
+        units += section_units
+        for start, end in spans:
             chunks.append(
                 Chunk(
                     lead + text[start:end],
-                    current.label,
+                    label,
                     start,
                     end,
-                    tuple(u.canonical_id for u in inside),
+                    tuple(
+                        u.canonical_id
+                        for u in section_units
+                        if (start <= u.char_start and u.char_end <= end)
+                        or (lead and u.char_start == section.start)
+                    ),
                     False,
-                    _cross_references(text, start, end, current.label, articles, known_laws),
+                    _cross_references(text, start, end, label, articles, known_laws),
                 )
             )
-
-        if len(whole.content) <= MAX_ARTICLE_CHARS or len(groups) < 2:
-            add_chunk(section.start, section.end, "")
-        else:
-            lead = text[section.start : paragraphs[0].start].strip() + "\n"
-            for group in groups:
-                add_chunk(group[0].start, group[-1].end, lead)
     return ChunkedDocument(units, chunks)
 
 

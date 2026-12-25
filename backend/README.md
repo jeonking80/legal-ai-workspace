@@ -49,3 +49,11 @@ uv run python -m app.pii.model_files
 파일이 없거나 해시가 다르면 `PiiEngineUnavailableError` 로 문서 접수를 막고, 모델이 필요한 테스트는
 건너뛴다고 표시한다. 모델·규칙을 바꾸면 `evals/pii_benchmark.json` 기준(재현율 98%, 정밀도 90%)을
 다시 확인한다.
+
+```bash
+uv run python -m app.pii.benchmark   # 회귀용(benchmark)과 확인용(holdout) 점수
+```
+
+`evals/pii_holdout.json` 은 규칙을 고칠 때 보지 않는 확인용이다.
+
+법령을 등록할 때는 항·호의 줄바꿈을 보존해야 한다. 줄바꿈이 사라진 글에서는 호를 찾지 못한다.

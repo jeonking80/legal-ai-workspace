@@ -19,7 +19,7 @@ STATUTE = """가상임대차법
 2. 임대인이 실제 거주하려는 경우
 제3조 제1항에 따른 경우를 포함한다.
 ② 제1항의 기간은 2년으로 한다. ③ 다만, 합의가 있으면 달리 정한다.
-④ 「민법」 제618조 및 제7조를 준용한다.
+④ 제7조 및 「민법」 제618조를 준용한다.
 제7조(증감) 차임의 증감을 청구할 수 있다.
 부칙 <제1호, 2020. 7. 31.>
 제1조(시행일) 이 법은 공포한 날부터 시행한다.
@@ -52,7 +52,7 @@ def make(text: str, kind: DocType) -> ChunkedDocument:
     for c in doc.chunks:
         assert c.content.endswith(text[c.char_start : c.char_end])
         assert c.unit_ids and set(c.unit_ids) <= by_id.keys()
-    assert {i for c in doc.chunks for i in c.unit_ids} == by_id.keys() or kind == "statute"
+    assert {i for c in doc.chunks for i in c.unit_ids} == by_id.keys()
     return doc
 
 
@@ -75,7 +75,7 @@ def test_cross_references() -> None:
     refs = chunks["제6조의3"]
     civil = refs["「민법」 제618조"]
     assert civil["kind"] == "준용" and civil["in_corpus"] and civil["doc_key"] == "kr-civil-act"
-    assert refs["제7조"]["in_corpus"] and not refs["제3조"]["in_corpus"]
+    assert refs["제7조"]["in_corpus"] and not refs["제3조제1항"]["in_corpus"]
     assert chunks["부칙1:제1조"] == {}
 
 
@@ -106,6 +106,47 @@ def test_long_article_splits_and_merges_proviso() -> None:
         ["제3항", "제4항"],
     ]
     assert all(c.content.startswith("제3조(대항력)\n") for c in doc.chunks)
+
+
+def test_split_article_without_orphans_and_small_chunks() -> None:
+    long = "가" * 500
+    body = f"① {long}.\n② {long}.\n③ {long}.\n④ 제3항에 따른 금액으로 한다."
+    doc = make(f"제3조(대항력) {body}", "contract")
+    assert "제3조" not in ids(doc)  # 어느 청크에도 다 들어가지 않는 조 전체는 인용 단위가 아니다
+    assert [len(c.unit_ids) for c in doc.chunks] == [2, 2]
+    # 항보다 앞에 본문이 있으면 그 부분만 조 단위로 인용할 수 있다.
+    doc = make(f"제3조(대항력) 다음과 같이 정한다.\n{body}", "contract")
+    assert doc.units[0].content == "제3조(대항력) 다음과 같이 정한다."
+
+
+def test_contract_tail_is_not_special_clause() -> None:
+    doc = make(
+        "제1조(목적) 가\n[특약사항]\n1. 도배한다\n- 2 / 4 -\n2. 청소한다\n"
+        "별지 1에 적은 물품은 임대인이 둔다\n본 계약을 증명하기 위하여 서명한다.\n2024년 1월 2일\n"
+        "임대인 가상인\n별지1) 중요확인사항\n내용\n별지2) 거절통지서\n별표 1\n목록",
+        "contract",
+    )
+    special = [c.content for c in doc.chunks if c.is_special_clause]
+    assert len(special) == 2 and special[1].endswith("임대인이 둔다")
+    assert ids(doc) == ["제1조", "특약1", "특약2", "서명란", "별지1", "별지2", "별표1"]
+
+
+def test_references_in_lists_and_bare_names() -> None:
+    doc = make(
+        "제6조(가) 가\n제7조(나) 나\n제13조(다) 「소액사건심판법」 제6조, 제7조제1항ㆍ제2항 및 "
+        "제10조부터 제12조까지를 준용한다. 제7조를 본다. 민법 제618조, 이 법 제6조에 따른다.",
+        "statute",
+    )
+    refs = {r["ref"]: r["in_corpus"] for r in doc.chunks[-1].cross_references}
+    assert refs == {
+        "「소액사건심판법」 제6조": False,
+        "「소액사건심판법」 제7조제1항": False,
+        "「소액사건심판법」 제10조": False,
+        "「소액사건심판법」 제12조": False,
+        "제7조": True,
+        "「민법」 제618조": True,
+        "제6조": True,
+    }
 
 
 def test_contract_units() -> None:

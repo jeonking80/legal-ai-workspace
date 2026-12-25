@@ -150,7 +150,6 @@ class PiiEngine:
             raise PiiEngineUnavailableError("개인정보 탐지 모델 실행에 실패했습니다") from err
         confirmed, candidates = self._deterministic(text)
         candidates += [_tidy_name(text, s) for s in ner_spans if s.start < s.end]
-        candidates += self._birth_dates_after(text, ner_spans)
 
         allowed = [
             m.span() for pattern in self._rules.allow_patterns for m in pattern.finditer(text)
@@ -163,6 +162,8 @@ class PiiEngine:
         ]
         spans = confirmed + candidates
         spans += self._repeat_names(text, spans)
+        # 사람 이름으로 확정된 뒤에만 보므로 일반 날짜 예외를 적용하지 않는다.
+        spans += self._birth_dates_after(text, spans)
         existing = [m.span() for m in _TOKEN.finditer(text)]
         spans = [s for s in spans if not any(s.start < b and a < s.end for a, b in existing)]
         return _merge(spans)
@@ -193,9 +194,9 @@ class PiiEngine:
         return confirmed, candidates
 
     @staticmethod
-    def _birth_dates_after(text: str, ner_spans: Iterable[PiiSpan]) -> list[PiiSpan]:
+    def _birth_dates_after(text: str, spans: Iterable[PiiSpan]) -> list[PiiSpan]:
         found = []
-        for span in ner_spans:
+        for span in spans:
             if span.kind is PiiKind.PERSON:
                 m = re.compile(rf"[ \t]?\([ \t]*({_DATE})").match(text, span.end)
                 if m:

@@ -89,7 +89,37 @@ def test_alias_is_restored_and_must_be_injective() -> None:
     swapped = {"[인물B]": "[인물A]", "[인물A]": "[인물B]"}  # 연쇄 치환이 일어나지 않아야 한다
     assert check("임대인 [인물B]은 계약 종료일에", aliases=swapped).claims
     with pytest.raises(ValueError, match="1:1"):
-        check(quote, aliases={"[a]": "[인물A]", "[b]": "[인물A]"})
+        check(quote, aliases={"[케이스:갑]": "[인물A]", "[케이스:을]": "[인물A]"})
+
+
+def test_hidden_document_token_is_rejected() -> None:
+    quote = "임대인 [인물A]은 계약 종료일에"
+    assert check(quote).claims
+    assert (
+        reason(check(quote, aliases={"[케이스:임대인1]": "[인물A]"})) is RejectReason.SPAN_MISMATCH
+    )
+
+
+@pytest.mark.parametrize(
+    ("content", "partial"),
+    [
+        ("1. 반려동물 불가.", "반려동물"),
+        ("[인물A] 전대금지", "전대금지"),
+        ("전대 금지(불가)", "전대 금지"),
+        ("제1조 [임대차목적물] 반환한다.", "반환한다"),
+    ],
+)
+def test_short_clause_with_punctuation(content: str, partial: str) -> None:
+    unit = UnitRef(uuid.uuid4(), DOC, "u", content, 0)
+    for quote, ok in ((content, True), (partial, False)):
+        citation = Citation(chunk_id=str(CHUNK), canonical_citation_id="u", quoted_span=quote)
+        answer = LlmAnswer(
+            abstained=False,
+            abstain_reason=None,
+            conclusion_polarity="affirmative",
+            answer_segments=[AnswerSegment(claim="주장", citations=[citation])],
+        )
+        assert bool(CitationVerifier({CHUNK: [unit]}).verify(answer).claims) is ok
 
 
 def test_partial_failure_is_separated() -> None:

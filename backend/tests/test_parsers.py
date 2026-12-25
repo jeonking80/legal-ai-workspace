@@ -60,6 +60,20 @@ def test_corrupt_files(name: str) -> None:
         parse_file(name, b"%PDF-1.7 broken" if name == "a.pdf" else b"PK broken")
 
 
+def test_page_numbers_are_dropped() -> None:
+    parsed = parse_file("a.pdf", _pdf(BODY + "\n- 1 / 2 -", BODY + "\n- 2 -"))
+    assert "- 1 / 2 -" not in parsed.text and "- 2 -" not in parsed.text
+
+
+def test_docx_header_is_reported() -> None:
+    d = docx.Document()
+    d.add_paragraph("본문")
+    d.sections[0].header.paragraphs[0].text = "문서번호"
+    out = io.BytesIO()
+    d.save(out)
+    assert "머리글" in parse_file("a.docx", out.getvalue()).warnings[0]
+
+
 def test_docx_keeps_table_position() -> None:
     d = docx.Document()
     d.add_paragraph("앞 문단")

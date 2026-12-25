@@ -10,15 +10,11 @@ import re
 
 _RRN = re.compile(r"(?<!\d)(\d{2})(\d{2})(\d{2})\s?[-–]?\s?([0-9])\d{6}(?!\d)")
 _PHONE = re.compile(
-    r"(?<!\d)(?:(?:\+82[-.\s]?|0)1[016789]|(?:\+82[-.\s]?|0)(?:2|[3-6][1-5]|70))"
+    r"(?<!\d)(?:050\d|(?:\+82[-.\s]?|0)1[016789]|(?:\+82[-.\s]?|0)(?:2|[3-6][1-5]|70))"
     r"[-.\s)]{0,2}\d{3,4}[-.\s]?\d{4}(?!\d)"
 )
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 _CARD = re.compile(r"(?<!\d)\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}(?!\d)")
-_ACCOUNT = re.compile(
-    r"(?:계좌|은행|농협|뱅크)[^\n\d]{0,20}"
-    r"\d{2,6}[-\s]\d{2,6}[-\s]\d{2,8}(?:-\d{1,3})?"
-)
 
 
 def _valid_rrn_date(m: re.Match[str]) -> bool:
@@ -45,7 +41,7 @@ def scan_kinds(text: str) -> set[str]:
         kinds.add("이메일")
     if any(_luhn(re.sub(r"\D", "", m[0])) for m in _CARD.finditer(text)):
         kinds.add("카드번호")
-    if _ACCOUNT.search(text):
+    if _labeled_accounts(text):
         kinds.add("계좌번호")
     return kinds
 
@@ -60,7 +56,8 @@ _BUSINESS_LABELED = re.compile(
 _LICENSE = re.compile(r"(?<![\d-])\d{2}-\d{2}-\d{6}-\d{2}(?![\d-])")
 _PASSPORT = re.compile(r"(?<![A-Za-z0-9])[MSRODG]\d{3}[A-Z0-9]\d{4}(?![A-Za-z0-9])")
 _ACCOUNT_LABELED = re.compile(
-    r"(?:계좌|은행|농협|수협|신협|새마을금고|뱅크|입금처)[^\d\n]{0,20}(\d[\d-]{8,18}\d)(?![\d-])"
+    r"(?:계좌|은행|농협|수협|신협|새마을금고|뱅크|입금처)[^\d\n]{0,20}"
+    r"(\d{2,6}(?:[- \t]\d{2,8}){2,3}|\d[\d-]{8,18}\d)(?![\d-]|[ \t]?원)"
 )
 _ACCOUNT_SHAPE = re.compile(r"(?<![\d-])\d{2,6}-\d{2,6}-\d{2,8}(?:-\d{1,3})?(?![\d-])")
 
@@ -73,6 +70,15 @@ def _business_checksum(digits: str) -> bool:
 
 def _digits(text: str) -> str:
     return re.sub(r"\D", "", text)
+
+
+def _labeled_accounts(text: str) -> list[tuple[int, int]]:
+    # `은행 담당자 010-…` 는 연락처로 두고, 자릿수로 날짜·금액을 걸러 낸다.
+    return [
+        m.span(1)
+        for m in _ACCOUNT_LABELED.finditer(text)
+        if 10 <= len(_digits(m[1])) <= 16 and not _PHONE.fullmatch(m[1])
+    ]
 
 
 def find_numbers(text: str) -> list[tuple[int, int, str]]:
@@ -96,10 +102,8 @@ def find_numbers(text: str) -> list[tuple[int, int, str]]:
             add(m.span(), "식별번호")
     for m in _EMAIL.finditer(text):
         add(m.span(), "연락처")
-    for m in _ACCOUNT_LABELED.finditer(text):
-        # `은행 담당자 010-…` 처럼 전화번호가 뒤따르는 경우는 연락처로 둔다.
-        if not _PHONE.fullmatch(m[1]):
-            add(m.span(1), "계좌")
+    for span in _labeled_accounts(text):
+        add(span, "계좌")
     for m in _PHONE.finditer(text):
         add(m.span(), "연락처")
     for m in _BUSINESS.finditer(text):

@@ -97,8 +97,11 @@ class VerifiedAnswer(BaseModel):
         return self
 
 
-# `[인물A]`, `[케이스:임대인1]`, `[문서1:주소1]` 등
-_TOKEN = re.compile(r"\[[^\[\]\n]{1,30}\]")
+# 문서 가명 토큰과 케이스 별칭. `[임대차목적물]`, `[전문개정 …]` 같은 본문 대괄호는 해당하지 않는다.
+_TOKEN = re.compile(
+    r"\[(?:(?:인물|연락처|주소|계좌|식별번호)(?:[A-Z]+|\d+)"
+    r"|(?:케이스|문서\d+|사실관계):[^\[\]\n]{1,30})\]"
+)
 _QUOTES = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
 
 
@@ -131,6 +134,8 @@ class CitationVerifier:
         self._allowed = allowed
         self._aliases = alias_maps or {}
         for document_id, mapping in self._aliases.items():
+            if not all(_TOKEN.fullmatch(t) for t in (*mapping.keys(), *mapping.values())):
+                raise ValueError(f"가명 토큰 형식이 아닙니다 (document={document_id})")
             if len(set(mapping.values())) != len(mapping):
                 raise ValueError(f"별칭 역매핑이 1:1 이 아닙니다 (document={document_id})")
 
@@ -193,15 +198,17 @@ class CitationVerifier:
             return RejectReason.UNIT_NOT_LINKED
         # 3. 가명 역변환
         quote = unicodedata.normalize("NFC", citation.quoted_span)
-        quote = _restore_tokens(quote, self._aliases.get(unit.document_id, {}))
+        aliases = self._aliases.get(unit.document_id, {})
+        # 별칭으로 바꿔 넣은 원래 토큰은 프롬프트에 없었으므로, 그대로 나오면 지어낸 인용이다.
+        hidden = set(aliases.values()) - aliases.keys()
+        if any(m[0] in hidden for m in _TOKEN.finditer(quote)):
+            return RejectReason.SPAN_MISMATCH
+        quote = _restore_tokens(quote, aliases)
         needle, _ = _squash(quote)
         haystack, positions = _squash(unit.content)
         # 4. 최소 길이. 단위 전문이 8자 미만이면 전문 완전 일치만 허용
         if _meaningful_length(quote) < MIN_QUOTE_CHARS and not (
-            needle
-            and needle == haystack
-            and _meaningful_length(unit.content) > 0
-            and len(haystack) < MIN_QUOTE_CHARS
+            needle == haystack and 0 < _meaningful_length(unit.content) < MIN_QUOTE_CHARS
         ):
             return RejectReason.TOO_SHORT
         # 5. 연속 부분문자열

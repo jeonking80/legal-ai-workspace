@@ -16,6 +16,7 @@ _MARK = re.compile(r"\{\{([^:{}]+):([^{}]+)\}\}")
 class Score:
     expected: dict[str, int] = field(default_factory=dict)
     found: dict[str, int] = field(default_factory=dict)
+    same_kind: int = 0
     detected: int = 0
     correct: int = 0
     missed: list[str] = field(default_factory=list)
@@ -24,6 +25,11 @@ class Score:
     @property
     def recall(self) -> float:
         return sum(self.found.values()) / max(1, sum(self.expected.values()))
+
+    @property
+    def kind_recall(self) -> float:
+        """유형까지 맞은 비율(보조 지표). `[계좌1]`·`[연락처1]` 이 뒤바뀌는 것을 드러낸다."""
+        return self.same_kind / max(1, sum(self.expected.values()))
 
     @property
     def precision(self) -> float:
@@ -50,8 +56,11 @@ def run(engine: PiiEngine, path: Path) -> Score:
         for span in expected:
             kind = span.kind.value
             score.expected[kind] = score.expected.get(kind, 0) + 1
-            if covered.issuperset(range(span.start, span.end)):
+            # 날짜 끝 마침표처럼 문장부호만 남은 것은 유출이 아니다.
+            if all(i in covered or not text[i].isalnum() for i in range(span.start, span.end)):
                 score.found[kind] = score.found.get(kind, 0) + 1
+                kinds = {s.kind for s in detected if s.start < span.end and s.end > span.start}
+                score.same_kind += kinds == {span.kind}
             else:
                 score.missed.append(f"{case['id']} {kind}: {text[span.start : span.end]}")
         score.detected += len(detected)
@@ -61,3 +70,17 @@ def run(engine: PiiEngine, path: Path) -> Score:
             else:
                 score.false_positives.append(f"{case['id']}: {text[span.start : span.end]}")
     return score
+
+
+if __name__ == "__main__":
+    from app.core.config import REPO_ROOT, Settings
+
+    settings = Settings()
+    engine = PiiEngine.from_config(settings.config_dir / "pii_rules.yaml", settings.models_dir)
+    for name in ("pii_benchmark.json", "pii_holdout.json"):
+        result = run(engine, REPO_ROOT / "evals" / name)
+        print(
+            f"{name}: 재현율 {result.recall:.3f} (유형 일치 {result.kind_recall:.3f}), "
+            f"정밀도 {result.precision:.3f}, 정답 {sum(result.expected.values())}건"
+        )
+        print("  누락:", result.missed, "\n  오탐:", result.false_positives)
