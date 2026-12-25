@@ -1,0 +1,29 @@
+# 단가: USD / 1M 토큰. verified=false 인 모델은 게이트웨이가 실호출을 거부한다(Fail-closed).
+version: "2026-12-25"
+models:
+  claude_main:
+    provider: claude
+    model: claude-opus-5-6
+    input_usd_per_mtok: "4.00"
+    output_usd_per_mtok: "20.00"
+    effort: medium
+    verified: true
+  claude_light:
+    provider: claude
+    model: claude-haiku-5-5
+    # 프롬프트 100K 토큰 초과 단가(0.50/2.50)를 적용해 과소 추정을 막는다.
+    input_usd_per_mtok: "0.50"
+    output_usd_per_mtok: "2.50"
+    effort: low
+    verified: true
+  gemini_fallback:
+    provider: gemini
+    # 모델 ID 와 단가를 공식 가격 페이지에서 직접 확인하기 전까지 실호출 금지.
+    # 단가는 2027-01-01 이후 표준가로 알려진 값(검색 결과 기준, 미확정).
+    model: gemini-3.8-flash
+    input_usd_per_mtok: "1.50"
+    output_usd_per_mtok: "7.50"
+    verified: false
+tiers:
+  main: {primary: claude_main, fallback: gemini_fallback}
+  light: {primary: claude_light, fallback: gemini_fallback}

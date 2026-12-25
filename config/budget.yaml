@@ -1,0 +1,10 @@
+# 최초 1회 `python -m app.cli budget seed` 로 DB(budget_policies)에 넣는 초기값. 이후 기준은 DB 이다.
+# 실측 시연 전까지 모두 pending + 상한 없음(null) → 일반 실호출은 거부된다.
+policies:
+  request: {max_tokens: null, max_cost_usd: null, calibration_status: pending}
+  demo_temp: {max_tokens: null, max_cost_usd: null, calibration_status: pending}
+  qa_single: {max_tokens: null, max_cost_usd: null, calibration_status: pending}
+  draft_agent: {max_tokens: null, max_cost_usd: null, calibration_status: pending}
+  eval_run: {max_tokens: null, max_cost_usd: null, calibration_status: pending}
+  daily: {max_tokens: null, max_cost_usd: null, calibration_status: pending}
+  monthly: {max_tokens: null, max_cost_usd: null, calibration_status: pending}

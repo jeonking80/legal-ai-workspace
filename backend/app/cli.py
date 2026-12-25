@@ -1,0 +1,113 @@
+"""로컬 운영자 CLI (app_owner 계정 사용).
+
+python -m app.cli budget seed
+python -m app.cli budget status
+python -m app.cli budget set-limit --scope demo_temp --max-tokens 200000 --reason "..."
+python -m app.cli budget set-limit --scope qa_single --max-tokens 30000 --calibrated --reason "..."
+python -m app.cli budget unlock --scope monthly --new-limit 3000000 --reason "..."
+python -m app.cli budget expire-stale
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import yaml
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+from app.core.config import Settings
+from app.db.models import BudgetPolicy
+from app.llm.circuit_breaker import ALL_SCOPES, BudgetCircuitBreaker
+
+
+def load_policies(path: Path) -> dict[str, dict[str, Any]]:
+    policies: dict[str, dict[str, Any]] = yaml.safe_load(path.read_text("utf-8"))["policies"]
+    if set(policies) != ALL_SCOPES:
+        raise ValueError(f"budget.yaml 의 scope 는 {sorted(ALL_SCOPES)} 와 같아야 합니다")
+    return policies
+
+
+async def seed_policies(engine: AsyncEngine, policies: dict[str, dict[str, Any]]) -> int:
+    """없는 scope 만 추가한다. 운영 중 조정한 상한·잠금은 덮어쓰지 않는다."""
+    async with engine.begin() as conn:
+        result = await conn.execute(
+            insert(BudgetPolicy)
+            .values([{"scope": s, "updated_by": "seed", **v} for s, v in policies.items()])
+            .on_conflict_do_nothing(index_elements=["scope"])
+            .returning(BudgetPolicy.scope)
+        )
+        return len(result.all())
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m app.cli")
+    budget = parser.add_subparsers(dest="group", required=True).add_parser("budget")
+    cmd = budget.add_subparsers(dest="command", required=True)
+    for name in ("seed", "status", "expire-stale"):
+        cmd.add_parser(name)
+
+    limit = cmd.add_parser("set-limit", help="시연 임시 상한 설정 / 실측 후 상한 확정")
+    limit.add_argument("--scope", required=True, choices=sorted(ALL_SCOPES))
+    limit.add_argument("--max-tokens", type=int)
+    limit.add_argument("--max-cost-usd", type=Decimal)
+    limit.add_argument("--calibrated", action="store_true")
+    limit.add_argument("--reason", required=True)
+
+    unlock = cmd.add_parser("unlock", help="Hard Stop 해제")
+    unlock.add_argument("--scope", required=True, choices=["daily", "monthly", "demo_temp"])
+    unlock.add_argument("--new-limit", type=int)
+    unlock.add_argument("--new-cost-limit", type=Decimal)
+    unlock.add_argument("--one-time-override-tokens", type=int)
+    unlock.add_argument("--reason", required=True)
+    return parser
+
+
+async def run(argv: list[str], settings: Settings) -> int:
+    args = _parser().parse_args(argv)
+    engine = create_async_engine(settings.owner_database_url)
+    breaker = BudgetCircuitBreaker(
+        engine, tz=settings.tz, ttl_seconds=settings.reservation_ttl_seconds
+    )
+    try:
+        if args.command == "seed":
+            added = await seed_policies(engine, load_policies(settings.config_dir / "budget.yaml"))
+            print(f"예산 정책 {added}건 추가")
+        elif args.command == "status":
+            for item in await breaker.status():
+                print(" ".join(f"{k}={v}" for k, v in item.items()))
+        elif args.command == "expire-stale":
+            print(f"고아 예약 {await breaker.expire_stale()}건 정리")
+        elif args.command == "set-limit":
+            await breaker.set_limit(
+                args.scope,
+                reason=args.reason,
+                max_tokens=args.max_tokens,
+                max_cost_usd=args.max_cost_usd,
+                calibrated=args.calibrated,
+            )
+            print(f"{args.scope} 상한을 변경했습니다")
+        elif args.command == "unlock":
+            await breaker.unlock(
+                args.scope,
+                reason=args.reason,
+                new_limit_tokens=args.new_limit,
+                new_limit_cost_usd=args.new_cost_limit,
+                one_time_override_tokens=args.one_time_override_tokens,
+            )
+            print(f"{args.scope} 잠금을 해제했습니다")
+    except ValueError as err:
+        print(f"오류: {err}", file=sys.stderr)
+        return 2
+    finally:
+        await engine.dispose()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(run(sys.argv[1:], Settings())))
