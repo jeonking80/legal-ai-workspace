@@ -178,3 +178,37 @@ def test_case_doc_windows_overlap_and_cover() -> None:
 def test_case_doc_single_long_line_terminates() -> None:
     doc = make("가" * 5000, "case_doc")
     assert doc.chunks[-1].char_end == 5000
+
+
+DECREE = """제2조(법인) 「주택임대차보호법」(이하 “법”이라 한다) 제3조제2항에 따른다.
+제3조(조정) 법 제2조제1항에 따른 조정은 이 법 제2조와 다르다. 방법 제2조는 참조가 아니다.
+부칙 <대통령령 제100호, 2020. 7. 31.>
+제1조(시행일) 이 영은 공포한 날부터 시행한다.
+제2조(적용례) 이 영 시행 당시 존속 중인 임대차에도 적용한다.
+"""
+
+
+def test_abbreviated_parent_law_is_not_own_article() -> None:
+    laws = {"주택임대차보호법": "act"}
+    chunks = chunk_document(DECREE, "statute", "s", laws, {"act": {"제3조"}}).chunks
+    refs = {r["ref"]: r["in_corpus"] for r in chunks[1].cross_references}
+    assert refs["「주택임대차보호법」 제2조제1항"] is False  # 법령은 있으나 그 조는 실려 있지 않다
+    first = {r["ref"]: r["in_corpus"] for r in chunks[0].cross_references}
+    assert first["「주택임대차보호법」 제3조제2항"] is True
+
+
+def test_addenda_chunk_carries_its_law_number() -> None:
+    chunk = chunk_document(DECREE, "statute", "s").chunks[-1]
+    assert chunk.content.startswith("부칙 <대통령령 제100호, 2020. 7. 31.>\n제2조")
+    assert DECREE[chunk.char_start : chunk.char_end].startswith("제2조(적용례)")
+    assert chunk.unit_ids == ("s:부칙1:제2조",)
+
+
+def test_listing_survives_inserted_phrases() -> None:
+    text = (
+        "제3조(준용) 「민사집행법」 제288조제1항, 같은 조 제2항 본문, 제289조, "
+        "제290조제2항 중 제288조제1항에 대한 부분, 제291조를 준용한다."
+    )
+    refs = chunk_document(text, "statute", "s").chunks[0].cross_references
+    assert all(r["ref"].startswith("「민사집행법」") for r in refs)
+    assert {"「민사집행법」 제289조", "「민사집행법」 제291조"} <= {r["ref"] for r in refs}

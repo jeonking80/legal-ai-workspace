@@ -16,6 +16,7 @@ import docx
 import pypdf
 import pypdfium2 as pdfium
 from docx.document import Document as DocxDocument
+from docx.oxml.ns import qn
 from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 
@@ -161,10 +162,9 @@ def _parse_docx(data: bytes) -> ParsedFile:
     if document.element.body.xpath(".//w:txbxContent"):
         warnings.append("글상자 안의 내용은 읽지 못했습니다")
     if any(
-        p.text.strip()
+        "".join(t.text or "" for t in part._element.iter(qn("w:t"))).strip()
         for section in document.sections
         for part in (section.header, section.footer)
-        for p in part.paragraphs
     ):
         warnings.append("머리글·바닥글의 내용은 포함하지 않았습니다")
     return ParsedFile(text, warnings)

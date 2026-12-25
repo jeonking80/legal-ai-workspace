@@ -161,7 +161,7 @@ MODELS = ROOT / "models"
 @pytest.fixture(scope="module")
 def real_engine() -> PiiEngine:
     if not PiiRules.load(RULES).ner.directory(MODELS).exists():
-        pytest.skip("NER 모델 없음: `uv run python -m app.pii.model_files` 를 먼저 실행하세요")
+        pytest.skip("NER 모델 없음: `uv run python -m app.core.model_files` 를 먼저 실행하세요")
     return PiiEngine.from_config(RULES, MODELS)
 
 
@@ -269,3 +269,8 @@ async def test_failed_delete_is_retried(monkeypatch: pytest.MonkeyPatch) -> None
         store.get(session.id, OWNER)
     store.purge()
     assert store._sessions == {}
+
+
+def test_single_syllable_model_hit_is_ignored() -> None:
+    assert engine("차").detect("차임 2기를 연체한 경우") == []
+    assert masked("임차인 김민의 보증금", "민") == "임차인 [인물A]의 보증금"

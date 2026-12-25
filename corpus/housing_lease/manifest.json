@@ -1,0 +1,37 @@
+{
+  "documents": [
+    {
+      "doc_key": "kr-housing-lease-act",
+      "doc_type": "statute",
+      "title": "주택임대차보호법",
+      "source": "국가법령정보센터 https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=276291",
+      "effective_date": "2026-01-02",
+      "version": "법률 제21065호",
+      "phase": 1,
+      "path": "statutes/housing_lease_protection_act.txt",
+      "sha256": "29f8e0205782f6329e4744fab4a77d0061661c593fa0de150593cc694869e6f9"
+    },
+    {
+      "doc_key": "kr-housing-lease-decree",
+      "doc_type": "statute",
+      "title": "주택임대차보호법 시행령",
+      "source": "국가법령정보센터 https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=287183",
+      "effective_date": "2026-07-01",
+      "version": "대통령령 제36423호",
+      "phase": 1,
+      "path": "statutes/housing_lease_protection_decree.txt",
+      "sha256": "fc5c18f40ae2373aceb482bd2e19fad54a8380472d04a74aa52251f6ca00b362"
+    },
+    {
+      "doc_key": "kr-civil-act-lease",
+      "doc_type": "statute",
+      "title": "민법",
+      "source": "국가법령정보센터 https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=284415",
+      "effective_date": "2026-03-17",
+      "version": "법률 제21454호",
+      "phase": 1,
+      "path": "statutes/civil_act_lease_excerpt.txt",
+      "sha256": "707f6ee6ddcc728f2f97387cf1ed8bab571e8519063b03c7b0de7a1c2de63ec9"
+    }
+  ]
+}

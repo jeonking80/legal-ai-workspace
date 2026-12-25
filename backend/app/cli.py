@@ -8,12 +8,15 @@ python -m app.cli budget set-limit --scope demo_temp --max-tokens 80000 --new-wi
 python -m app.cli budget calibration-report
 python -m app.cli budget unlock --scope monthly --new-limit 3000000 --reason "..."
 python -m app.cli budget expire-stale
+python -m app.cli corpus ingest [--force]
+python -m app.cli user create --email a@example.com --name "이름" --role practitioner
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -21,9 +24,12 @@ from typing import Any
 
 import yaml
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from app.core.auth import ROLES, create_user
 from app.core.config import Settings
+from app.core.errors import AppError
 from app.db.models import BudgetPolicy
 from app.llm.circuit_breaker import ALL_SCOPES, BudgetCircuitBreaker
 
@@ -49,7 +55,8 @@ async def seed_policies(engine: AsyncEngine, policies: dict[str, dict[str, Any]]
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
-    budget = parser.add_subparsers(dest="group", required=True).add_parser("budget")
+    groups = parser.add_subparsers(dest="group", required=True)
+    budget = groups.add_parser("budget")
     cmd = budget.add_subparsers(dest="command", required=True)
     for name in ("seed", "status", "expire-stale", "calibration-report"):
         cmd.add_parser(name)
@@ -74,7 +81,30 @@ def _parser() -> argparse.ArgumentParser:
     unlock.add_argument("--new-cost-limit", type=Decimal)
     unlock.add_argument("--one-time-override-tokens", type=int)
     unlock.add_argument("--reason", required=True)
+
+    corpus = groups.add_parser("corpus").add_subparsers(dest="command", required=True)
+    ingest = corpus.add_parser("ingest", help="corpus/housing_lease 의 공개 자료를 색인")
+    ingest.add_argument("--force", action="store_true", help="바뀐 것이 없어도 다시 색인")
+
+    user = groups.add_parser("user").add_subparsers(dest="command", required=True)
+    create = user.add_parser("create", help="비밀번호는 화면에서 입력받는다")
+    create.add_argument("--email", required=True)
+    create.add_argument("--name", required=True)
+    create.add_argument("--role", required=True, choices=ROLES)
     return parser
+
+
+async def _ingest(engine: AsyncEngine, settings: Settings, *, force: bool) -> list[str]:
+    from app.retrieval.config import RetrievalConfig
+    from app.retrieval.corpus import ingest_corpus
+    from app.retrieval.embedding import E5Embedding
+    from app.retrieval.indexer import Indexer
+    from app.retrieval.keywords import KeywordTokenizer
+
+    config = RetrievalConfig.load(settings.config_dir)
+    embedder = E5Embedding.from_config(config.embedding, settings.models_dir)
+    indexer = Indexer(embedder, KeywordTokenizer())
+    return await ingest_corpus(engine, settings.corpus_dir, indexer, force=force)
 
 
 async def run(argv: list[str], settings: Settings) -> int:
@@ -84,7 +114,16 @@ async def run(argv: list[str], settings: Settings) -> int:
         engine, tz=settings.tz, ttl_seconds=settings.reservation_ttl_seconds
     )
     try:
-        if args.command == "seed":
+        if args.group == "corpus":
+            done = await _ingest(engine, settings, force=args.force)
+            print(f"색인 완료: {', '.join(done)}" if done else "바뀐 자료가 없습니다")
+        elif args.group == "user":
+            password = await asyncio.to_thread(getpass.getpass, "비밀번호(10자 이상): ")
+            await create_user(
+                engine, email=args.email, name=args.name, role=args.role, password=password
+            )
+            print("계정을 만들었습니다")
+        elif args.command == "seed":
             added = await seed_policies(engine, load_policies(settings.config_dir / "budget.yaml"))
             print(f"예산 정책 {added}건 추가")
         elif args.command == "status":
@@ -116,7 +155,10 @@ async def run(argv: list[str], settings: Settings) -> int:
                 one_time_override_tokens=args.one_time_override_tokens,
             )
             print(f"{args.scope} 잠금을 해제했습니다")
-    except ValueError as err:
+    except IntegrityError:
+        print("오류: 이미 있는 값입니다", file=sys.stderr)
+        return 2
+    except (ValueError, AppError) as err:
         print(f"오류: {err}", file=sys.stderr)
         return 2
     finally:

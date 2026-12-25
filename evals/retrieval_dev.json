@@ -1,0 +1,221 @@
+{
+ "description": "검색 재현율(Recall@6/@8) 확인용. expected 는 '조' 단위이며 하나라도 상위 K 청크에 있으면 적중으로 센다. 검색 방식·모델을 고를 때만 쓰고 답변 평가(시나리오 A 50문항)와 섞지 않는다.",
+ "items": [
+  {
+   "id": "ret-001",
+   "question": "전입신고하고 이사까지 마치면 언제부터 새 집주인에게도 임차권을 주장할 수 있나요?",
+   "expected": [
+    "kr-housing-lease-act:제3조"
+   ]
+  },
+  {
+   "id": "ret-002",
+   "question": "집이 경매로 넘어갔는데 확정일자가 있으면 보증금을 먼저 돌려받을 수 있나요?",
+   "expected": [
+    "kr-housing-lease-act:제3조의2"
+   ]
+  },
+  {
+   "id": "ret-003",
+   "question": "계약이 끝났는데 보증금을 안 줘서 이사를 못 가고 있어요. 법원에 신청할 수 있는 등기가 있나요?",
+   "expected": [
+    "kr-housing-lease-act:제3조의3"
+   ]
+  },
+  {
+   "id": "ret-004",
+   "question": "임대인이 계약 전에 알려 주어야 하는 정보는 무엇인가요?",
+   "expected": [
+    "kr-housing-lease-act:제3조의7"
+   ]
+  },
+  {
+   "id": "ret-005",
+   "question": "1년으로 계약했는데 2년을 살 수 있나요?",
+   "expected": [
+    "kr-housing-lease-act:제4조"
+   ]
+  },
+  {
+   "id": "ret-006",
+   "question": "집주인이 아무 말 없이 만료일이 지나면 계약은 어떻게 되나요?",
+   "expected": [
+    "kr-housing-lease-act:제6조"
+   ]
+  },
+  {
+   "id": "ret-007",
+   "question": "자동으로 연장된 계약을 세입자가 중간에 끝내려면 언제 효력이 생기나요?",
+   "expected": [
+    "kr-housing-lease-act:제6조의2"
+   ]
+  },
+  {
+   "id": "ret-008",
+   "question": "집주인이 직접 살겠다고 하면 갱신을 거절할 수 있나요?",
+   "expected": [
+    "kr-housing-lease-act:제6조의3"
+   ]
+  },
+  {
+   "id": "ret-009",
+   "question": "실거주한다더니 다른 사람에게 세를 놓았어요. 손해배상을 받을 수 있나요?",
+   "expected": [
+    "kr-housing-lease-act:제6조의3"
+   ]
+  },
+  {
+   "id": "ret-010",
+   "question": "재계약 때 월세를 얼마까지 올릴 수 있나요?",
+   "expected": [
+    "kr-housing-lease-act:제7조",
+    "kr-housing-lease-decree:제8조"
+   ]
+  },
+  {
+   "id": "ret-011",
+   "question": "전세를 월세로 바꿀 때 적용하는 비율의 한도는?",
+   "expected": [
+    "kr-housing-lease-act:제7조의2",
+    "kr-housing-lease-decree:제9조"
+   ]
+  },
+  {
+   "id": "ret-012",
+   "question": "소액임차인이 우선해서 받을 수 있는 보증금은 서울에서 얼마인가요?",
+   "expected": [
+    "kr-housing-lease-decree:제10조"
+   ]
+  },
+  {
+   "id": "ret-013",
+   "question": "소액임차인으로 보호받는 보증금 상한은 지역별로 얼마인가요?",
+   "expected": [
+    "kr-housing-lease-decree:제11조"
+   ]
+  },
+  {
+   "id": "ret-014",
+   "question": "임차인이 상속인 없이 사망하면 함께 살던 사실혼 배우자가 임차권을 이어받나요?",
+   "expected": [
+    "kr-housing-lease-act:제9조"
+   ]
+  },
+  {
+   "id": "ret-015",
+   "question": "세입자에게 불리한 특약은 효력이 있나요?",
+   "expected": [
+    "kr-housing-lease-act:제10조",
+    "kr-civil-act-lease:제652조"
+   ]
+  },
+  {
+   "id": "ret-016",
+   "question": "이미 낸 월세가 법정 한도를 넘었으면 돌려받을 수 있나요?",
+   "expected": [
+    "kr-housing-lease-act:제10조의2"
+   ]
+  },
+  {
+   "id": "ret-017",
+   "question": "여름휴가용으로 잠깐 빌린 집에도 주택임대차보호법이 적용되나요?",
+   "expected": [
+    "kr-housing-lease-act:제11조"
+   ]
+  },
+  {
+   "id": "ret-018",
+   "question": "등기하지 않은 전세계약에도 이 법이 준용되나요?",
+   "expected": [
+    "kr-housing-lease-act:제12조"
+   ]
+  },
+  {
+   "id": "ret-019",
+   "question": "분쟁조정위원회는 어떤 분쟁을 조정하나요?",
+   "expected": [
+    "kr-housing-lease-act:제14조",
+    "kr-housing-lease-decree:제22조"
+   ]
+  },
+  {
+   "id": "ret-020",
+   "question": "조정 신청을 하면 조정위원회는 며칠 안에 끝내야 하나요?",
+   "expected": [
+    "kr-housing-lease-act:제23조"
+   ]
+  },
+  {
+   "id": "ret-021",
+   "question": "집주인은 임차한 집을 수리해 줄 의무가 있나요?",
+   "expected": [
+    "kr-civil-act-lease:제623조"
+   ]
+  },
+  {
+   "id": "ret-022",
+   "question": "세입자가 보일러 수리비를 먼저 냈다면 집주인에게 청구할 수 있나요?",
+   "expected": [
+    "kr-civil-act-lease:제626조"
+   ]
+  },
+  {
+   "id": "ret-023",
+   "question": "집주인 동의 없이 방을 다른 사람에게 빌려줘도 되나요?",
+   "expected": [
+    "kr-civil-act-lease:제629조",
+    "kr-housing-lease-act:제6조의3"
+   ]
+  },
+  {
+   "id": "ret-024",
+   "question": "월세를 두 달 치 밀리면 계약을 해지당할 수 있나요?",
+   "expected": [
+    "kr-civil-act-lease:제640조"
+   ]
+  },
+  {
+   "id": "ret-025",
+   "question": "집 일부가 세입자 잘못 없이 못 쓰게 되면 월세를 깎아 달라고 할 수 있나요?",
+   "expected": [
+    "kr-civil-act-lease:제627조"
+   ]
+  },
+  {
+   "id": "ret-026",
+   "question": "이사 나갈 때 원래대로 돌려놓아야 하나요?",
+   "expected": [
+    "kr-civil-act-lease:제615조",
+    "kr-civil-act-lease:제654조"
+   ]
+  },
+  {
+   "id": "ret-027",
+   "question": "세입자가 설치한 에어컨이나 시설을 집주인에게 사 달라고 할 수 있나요?",
+   "expected": [
+    "kr-civil-act-lease:제646조"
+   ]
+  },
+  {
+   "id": "ret-028",
+   "question": "2020년 7월 31일 전에 맺은 계약에도 갱신요구권이 적용되나요?",
+   "expected": [
+    "kr-housing-lease-act:부칙12:제2조"
+   ]
+  },
+  {
+   "id": "ret-029",
+   "question": "확정일자는 어디에서 받을 수 있나요?",
+   "expected": [
+    "kr-housing-lease-act:제3조의6"
+   ]
+  },
+  {
+   "id": "ret-030",
+   "question": "집이 팔려서 주인이 바뀌면 보증금은 누구에게 받아야 하나요?",
+   "expected": [
+    "kr-housing-lease-act:제3조"
+   ]
+  }
+ ]
+}

@@ -31,6 +31,7 @@ class Settings(BaseSettings):
 
     config_dir: Path = REPO_ROOT / "config"
     models_dir: Path = REPO_ROOT / "models"
+    corpus_dir: Path = REPO_ROOT / "corpus" / "housing_lease"
     replay_dir: Path = REPO_ROOT / "evals" / "replay_fixtures"
 
     @field_validator("allow_live_llm", mode="before")

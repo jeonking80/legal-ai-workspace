@@ -1,0 +1,220 @@
+"""하이브리드 검색: 정확 코사인(max-pool) + 형태소 키워드 → RRF 순위 결합.
+
+RRF 점수는 순위에만 쓴다. 보류 판단은 max_cosine 과 keyword_coverage 로 한다.
+"""
+
+from __future__ import annotations
+
+import math
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import ColumnElement, and_, func, or_, select, true
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.citations.verifier import UnitRef
+from app.db.models import (
+    ChunkCitationUnit,
+    CitationUnitRow,
+    Document,
+    DocumentChunk,
+    EmbeddingSegment,
+)
+from app.retrieval.config import RetrievalConfig
+from app.retrieval.embedding import EmbeddingProvider
+from app.retrieval.keywords import KeywordTokenizer
+
+CURRENT_PHASE = 1
+_K1, _B = 1.2, 0.75  # BM25 표준값
+
+
+@dataclass(frozen=True)
+class RetrievedChunk:
+    chunk_id: uuid.UUID
+    document_id: uuid.UUID
+    title: str
+    version: str
+    is_public: bool
+    content: str
+    cross_references: list[dict[str, Any]]
+    units: list[UnitRef]
+
+
+@dataclass(frozen=True)
+class RetrievalResult:
+    chunks: list[RetrievedChunk]
+    max_cosine: float
+    keyword_coverage: float  # 질의 낱말 중 한 청크에 함께 나온 비율의 최댓값
+
+
+@dataclass(frozen=True)
+class EncodedQuery:
+    vector: list[float]
+    # 질의 낱말마다 {낱말, 대응하는 법령 용어…}
+    token_groups: list[set[str]]
+
+    @property
+    def tokens(self) -> list[str]:
+        return sorted(set().union(*self.token_groups))
+
+
+class HybridRetriever:
+    def __init__(
+        self, config: RetrievalConfig, embedder: EmbeddingProvider, tokenizer: KeywordTokenizer
+    ) -> None:
+        self.config = config
+        self._embedder = embedder
+        self._tokenizer = tokenizer
+
+    def encode(self, query: str) -> EncodedQuery:
+        """CPU 작업. 작업 스레드에서 부른다."""
+        tokens = dict.fromkeys(self._tokenizer.tokens(query))
+        terms = dict.fromkeys(w for t in tokens for w in self.config.legal_terms.get(t, "").split())
+        groups = [{t, *self.config.legal_terms.get(t, "").split()} for t in tokens]
+        return EncodedQuery(self._embedder.embed_query(" ".join([query, *terms])), groups)
+
+    def is_confident(self, result: RetrievalResult) -> bool:
+        """False 면 LLM 을 부르지 않고 보류한다. 두 신호가 모두 낮을 때만 막는다."""
+        cfg = self.config
+        return bool(result.chunks) and (
+            result.max_cosine >= cfg.min_cosine
+            or result.keyword_coverage >= cfg.min_keyword_coverage
+        )
+
+    async def search(
+        self, conn: AsyncConnection, query: EncodedQuery, private_ids: Sequence[uuid.UUID] = ()
+    ) -> RetrievalResult:
+        """private_ids: 호출자가 열람 권한을 확인한 비공개 문서만 넘긴다."""
+        cfg = self.config
+        scope = and_(
+            Document.superseded_at.is_(None),
+            Document.phase <= CURRENT_PHASE,
+            or_(Document.is_public_corpus, Document.id.in_(private_ids)),
+        )
+        by_vector = await self._vector_ranking(conn, query, scope)
+        by_keyword = await self._keyword_ranking(conn, query, scope)
+        scores: dict[uuid.UUID, float] = {}
+        for ranking in ([c for c, _ in by_vector], by_keyword):
+            for rank, chunk_id in enumerate(ranking, 1):
+                scores[chunk_id] = scores.get(chunk_id, 0.0) + 1 / (cfg.rrf_k + rank)
+        top = sorted(scores, key=lambda c: (-scores[c], str(c)))[: cfg.context_chunks]
+        chunks, coverage = await self._load(conn, top, query.token_groups)
+        return RetrievalResult(chunks, by_vector[0][1] if by_vector else 0.0, coverage)
+
+    async def _vector_ranking(
+        self, conn: AsyncConnection, query: EncodedQuery, scope: ColumnElement[bool]
+    ) -> list[tuple[uuid.UUID, float]]:
+        distance = func.min(EmbeddingSegment.embedding.cosine_distance(query.vector))
+        rows = await conn.execute(
+            select(DocumentChunk.id, distance)
+            .join(EmbeddingSegment, EmbeddingSegment.chunk_id == DocumentChunk.id)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(scope, EmbeddingSegment.model_name == self._embedder.name)
+            .group_by(DocumentChunk.id)
+            .order_by(distance, DocumentChunk.id)
+            .limit(self.config.top_k)
+        )
+        return [(chunk_id, 1.0 - float(d)) for chunk_id, d in rows]
+
+    async def _keyword_ranking(
+        self, conn: AsyncConnection, query: EncodedQuery, scope: ColumnElement[bool]
+    ) -> list[uuid.UUID]:
+        if not query.tokens:
+            return []
+        # 토큰은 \w+ 만 남긴 것이라 따옴표·연산자가 섞이지 않는다.
+        tsquery = func.to_tsquery("simple", " | ".join(f"'{t}'" for t in query.tokens))
+        tsv = DocumentChunk.kiwi_tokens_tsv
+        count, average = (
+            await conn.execute(
+                select(func.count(), func.avg(func.length(tsv)))
+                .select_from(DocumentChunk)
+                .join(Document, Document.id == DocumentChunk.document_id)
+                .where(scope)
+            )
+        ).one()
+        entry = func.unnest(tsv).table_valued("lexeme", "positions", "weights").lateral()
+        rows = await conn.execute(
+            select(
+                DocumentChunk.id,
+                func.length(tsv),
+                entry.c.lexeme,
+                func.cardinality(entry.c.positions),
+            )
+            .select_from(DocumentChunk)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .join(entry, true())
+            .where(scope, tsv.op("@@")(tsquery), entry.c.lexeme.in_(query.tokens))
+        )
+        # ts_rank 는 드문 낱말에 가중치를 주지 않아 BM25 로 매긴다.
+        hits: dict[str, list[tuple[uuid.UUID, int, int]]] = {}
+        for chunk_id, length, lexeme, frequency in rows:
+            hits.setdefault(lexeme, []).append((chunk_id, length, frequency))
+        scores: dict[uuid.UUID, float] = {}
+        for found in hits.values():
+            idf = math.log(1 + (count - len(found) + 0.5) / (len(found) + 0.5))
+            for chunk_id, length, tf in found:
+                norm = _K1 * (1 - _B + _B * length / float(average))
+                scores[chunk_id] = scores.get(chunk_id, 0.0) + idf * tf * (_K1 + 1) / (tf + norm)
+        return sorted(scores, key=lambda c: (-scores[c], str(c)))[: self.config.top_k]
+
+    @staticmethod
+    async def _load(
+        conn: AsyncConnection, ids: list[uuid.UUID], groups: list[set[str]]
+    ) -> tuple[list[RetrievedChunk], float]:
+        rows = await conn.execute(
+            select(
+                DocumentChunk.id,
+                DocumentChunk.content,
+                DocumentChunk.cross_references,
+                func.tsvector_to_array(DocumentChunk.kiwi_tokens_tsv).label("lexemes"),
+                Document.id.label("document_id"),
+                Document.title,
+                Document.version,
+                Document.is_public_corpus,
+            )
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(DocumentChunk.id.in_(ids))
+        )
+        found = {row.id: row for row in rows}
+        units: dict[uuid.UUID, list[UnitRef]] = {i: [] for i in ids}
+        for row in await conn.execute(
+            select(ChunkCitationUnit.chunk_id, CitationUnitRow)
+            .join(CitationUnitRow, CitationUnitRow.id == ChunkCitationUnit.citation_unit_id)
+            .where(ChunkCitationUnit.chunk_id.in_(ids))
+            .order_by(CitationUnitRow.char_start, CitationUnitRow.char_end.desc())
+        ):
+            units[row.chunk_id].append(
+                UnitRef(
+                    unit_id=row.id,
+                    document_id=row.document_id,
+                    canonical_id=row.canonical_citation_id,
+                    content=row.content,
+                    char_start=row.char_start,
+                )
+            )
+        coverage = (
+            max(
+                (
+                    sum(bool(g & set(r.lexemes)) for g in groups) / len(groups)
+                    for r in found.values()
+                ),
+                default=0.0,
+            )
+            if groups
+            else 0.0
+        )
+        return [
+            RetrievedChunk(
+                chunk_id=i,
+                document_id=found[i].document_id,
+                title=found[i].title,
+                version=found[i].version,
+                is_public=found[i].is_public_corpus,
+                content=found[i].content,
+                cross_references=found[i].cross_references,
+                units=units[i],
+            )
+            for i in ids
+        ], coverage

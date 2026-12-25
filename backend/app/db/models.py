@@ -1,29 +1,34 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     CHAR,
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     Text,
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # 설계서의 NUMERIC(10,4) 는 $0.0001 미만 호출을 0 으로 반올림해 누적 비용이 과소 집계되므로
 # 소수 8자리를 쓴다.
 USD = Numeric(16, 8)
+
+EMBEDDING_DIM = 384
 
 
 class Base(DeclarativeBase):
@@ -165,4 +170,141 @@ class AuditLog(Base):
     target_type: Mapped[str | None] = mapped_column(Text)
     target_id: Mapped[str | None] = mapped_column(Text)
     detail_json: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = _now()
+
+
+class UserSession(Base):
+    """로그인 세션. 쿠키 원문이 아니라 해시만 저장한다."""
+
+    __tablename__ = "user_sessions"
+    token_sha256: Mapped[str] = mapped_column(CHAR(64), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _now()
+
+
+class Document(Base):
+    """원본 텍스트·원본 파일명·문맥 힌트 컬럼을 두지 않는다. 비공개 문서는 마스킹본만 있다."""
+
+    __tablename__ = "documents"
+    __table_args__ = (
+        CheckConstraint(
+            "doc_type IN ('statute','contract','precedent','case_doc')", name="ck_documents_type"
+        ),
+        CheckConstraint("phase IN (1, 2)", name="ck_documents_phase"),
+        # 공개 자료는 doc_key, 비공개 업로드는 소유자가 반드시 있다.
+        CheckConstraint(
+            "CASE WHEN is_public_corpus THEN doc_key IS NOT NULL AND uploaded_by IS NULL "
+            "ELSE uploaded_by IS NOT NULL END",
+            name="ck_documents_owner",
+        ),
+        Index(
+            "uq_documents_current_key",
+            "doc_key",
+            unique=True,
+            postgresql_where=text("superseded_at IS NULL"),
+        ),
+        Index("ix_documents_uploaded_by", "uploaded_by"),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    doc_key: Mapped[str | None] = mapped_column(Text)
+    doc_type: Mapped[str] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(Text)
+    effective_date: Mapped[date | None] = mapped_column(Date)
+    version: Mapped[str] = mapped_column(Text)
+    phase: Mapped[int] = mapped_column(Integer, server_default=text("1"))
+    is_public_corpus: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    masked_text: Mapped[str] = mapped_column(Text)
+    # 공개 자료는 원문 파일, 비공개 문서는 마스킹본의 해시(원본에서 나온 값을 남기지 않는다).
+    file_sha256: Mapped[str] = mapped_column(CHAR(64))
+    uploaded_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    # 새 시행본이 들어오면 옛 시행본은 검색에서만 빼고, 과거 답변의 근거로는 남긴다.
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _now()
+
+
+class DocumentChunk(Base):
+    __tablename__ = "document_chunks"
+    __table_args__ = (
+        Index("ix_chunks_document", "document_id"),
+        Index("ix_chunks_tsv", "kiwi_tokens_tsv", postgresql_using="gin"),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    chunk_index: Mapped[int] = mapped_column(Integer)
+    article_no: Mapped[str | None] = mapped_column(Text)
+    is_special_clause: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    cross_references: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb")
+    )
+    content: Mapped[str] = mapped_column(Text)
+    kiwi_tokens_tsv: Mapped[Any] = mapped_column(TSVECTOR)
+    char_start: Mapped[int] = mapped_column(Integer)
+    char_end: Mapped[int] = mapped_column(Integer)
+
+
+class EmbeddingSegment(Base):
+    __tablename__ = "embedding_segments"
+    __table_args__ = (
+        CheckConstraint("token_count <= 512", name="ck_segments_tokens"),
+        Index("uq_segments_chunk_idx", "chunk_id", "segment_idx", unique=True),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    chunk_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("document_chunks.id", ondelete="CASCADE")
+    )
+    segment_idx: Mapped[int] = mapped_column(Integer)
+    content_with_prefix: Mapped[str] = mapped_column(Text)
+    token_count: Mapped[int] = mapped_column(Integer)
+    model_name: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[Any] = mapped_column(Vector(EMBEDDING_DIM))
+
+
+class CitationUnitRow(Base):
+    __tablename__ = "citation_units"
+    __table_args__ = (Index("ix_units_document", "document_id"),)
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    canonical_citation_id: Mapped[str] = mapped_column(Text, unique=True)
+    article_no: Mapped[str | None] = mapped_column(Text)
+    paragraph_no: Mapped[str | None] = mapped_column(Text)
+    item_no: Mapped[str | None] = mapped_column(Text)
+    content: Mapped[str] = mapped_column(Text)
+    char_start: Mapped[int] = mapped_column(Integer)
+    char_end: Mapped[int] = mapped_column(Integer)
+    span_sha256: Mapped[str] = mapped_column(CHAR(64))
+
+
+class ChunkCitationUnit(Base):
+    __tablename__ = "chunk_citation_units"
+    __table_args__ = (Index("ix_chunk_units_unit", "citation_unit_id"),)
+    chunk_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("document_chunks.id", ondelete="CASCADE"), primary_key=True
+    )
+    citation_unit_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("citation_units.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class QaSession(Base):
+    __tablename__ = "qa_sessions"
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    selected_doc_ids: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    created_at: Mapped[datetime] = _now()
+
+
+class QaMessage(Base):
+    __tablename__ = "qa_messages"
+    __table_args__ = (Index("ix_qa_messages_session", "session_id"),)
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("qa_sessions.id"))
+    query_masked: Mapped[str] = mapped_column(Text)
+    abstained: Mapped[bool] = mapped_column(Boolean)
+    abstain_reason: Mapped[str | None] = mapped_column(Text)
+    conclusion_polarity: Mapped[str] = mapped_column(Text)
+    answer_segments: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    rejected_citations: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    config_version: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _now()

@@ -19,6 +19,12 @@ dependencies = [
   # 1.x 는 글자 위치(offsets)를 돌려주지 않아 마스킹 구간을 계산할 수 없다.
   "tokenizers>=0.23,<1",
   "numpy>=2.5.5",
+  "fastapi>=0.168.4",
+  "uvicorn>=0.58.0",
+  "argon2-cffi>=25.1.0",
+  "python-multipart>=0.0.37",
+  "pgvector>=0.5.1",
+  "kiwipiepy>=0.26.0",
 ]
 
 [dependency-groups]
@@ -29,6 +35,7 @@ dev = [
     "mypy>=1.13",
     "types-PyYAML",
     "reportlab>=5.2.0",
+    "httpx>=0.29.0",
 ]
 
 [tool.uv]
@@ -58,5 +65,5 @@ plugins = ["pydantic.mypy"]
 files = ["app"]
 
 [[tool.mypy.overrides]]
-module = ["pypdfium2.*", "onnxruntime.*"]
+module = ["pypdfium2.*", "onnxruntime.*", "kiwipiepy.*"]
 ignore_missing_imports = true

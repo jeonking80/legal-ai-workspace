@@ -1,7 +1,7 @@
 """법률 문서 → 검색 청크 + 인용 단위 (N:M).
 
 불변식: 모든 인용 단위와 청크 본문 구간은 `text[char_start:char_end] == content` 이다.
-(분할된 조문 청크만 앞에 조 제목을 덧붙이므로 `body` 로 구간을 비교한다.)
+(분할된 조문과 부칙 청크는 앞에 조 제목·부칙 제목을 덧붙이므로 `body` 로 구간을 비교한다.)
 """
 
 from __future__ import annotations
@@ -66,6 +66,8 @@ class _Section:
     body: int  # 제목 뒤 본문이 시작하는 위치
     end: int = 0
     special: bool = False
+    # 부칙 제목 줄(`부칙 <법률 제17470호, 2020. 7. 31.>`). `이 법 시행 당시`가 언제인지 알려 준다.
+    heading: str = ""
 
 
 @dataclass
@@ -147,7 +149,7 @@ def _sections(text: str, doc_type: str) -> list[_Section]:
     if events and text[: events[0][0]].strip() and doc_type == "contract":
         # 당사자·목적물 표시는 대개 제1조 앞에 있다.
         sections.append(_Section("전문", 0, 0, events[0][0]))
-    prefix, last, addenda = "", (0, 0), 0
+    prefix, last, addenda, heading = "", (0, 0), 0, ""
     appendix = {"별표": 0, "별지": 0}
     open_section: _Section | None = None
     for start, end, kind, number in events:
@@ -156,9 +158,10 @@ def _sections(text: str, doc_type: str) -> list[_Section]:
                 continue  # 줄 첫머리에 온 본문 속 참조
             last = number
             label = prefix + f"제{number[0]}조" + (f"의{number[1]}" if number[1] else "")
-            section = _Section(label, start, end)
+            section = _Section(label, start, end, heading=heading)
         elif kind == "addenda":
             addenda += 1
+            heading = text[start:end].strip()
             prefix, last = f"부칙{addenda}:", (0, 0)
             section = _Section(f"부칙{addenda}", start, end)
         elif kind in appendix:
@@ -257,20 +260,32 @@ _ARTICLE_REF = r"제\d+조(?:의\d+)?(?:[ \t]?제\d+항)?(?:[ \t]?제\d+호)?"
 _REF = re.compile(
     r"(?:「(?P<law>[^」\n]+)」"
     r"|(?P<same>같은 법|동법)(?P<sub>[ \t]?시행(?:령|규칙))?"
+    # 시행령은 모법을 `「…법」(이하 “법”이라 한다)`로 정의한 뒤 `법 제14조`라고 쓴다.
+    r"|(?<![가-힣])(?<!이 )(?P<parent>법)(?=[ \t]제)"
     # 계약서는 `주택임대차보호법 제6조의3`처럼 괄호 없이 쓴다. `이 법`은 해당하지 않는다.
     r"|(?P<bare>(?:[가-힣]{2,}법|민법|상법|형법)(?:률)?(?:[ \t]시행(?:령|규칙))?))?[ \t]*"
+    r"(?:\(이하 [^)\n]*\)[ \t]*)?"
     rf"(?P<ref>{_ARTICLE_REF})"
     r"|「(?P<only>[^」\n]+)」"
 )
 # 앞 조문과 이어지는 나열: `「타법」 제6조, 제7조 및 제10조부터 제12조까지`
 _LISTING = re.compile(
-    r"(?:[\s,·ㆍ]|\([^)\n]*\)|및|또는|내지|부터|까지|와|과|제\d+[항호](?:의\d+)?)*"
+    r"(?:[\s,·ㆍ]|\([^)\n]*\)|및|또는|내지|부터|까지|와|과|중|제\d+[항호](?:의\d+)?"
+    r"|같은 [조항]|본문|단서|[전후]단|각 호|에 대한 부분)*"
 )
+_PARENT_LAW = re.compile(r"「([^」\n]+)」[ \t]*\(이하 [“\"]법[”\"]이라 한다\)")
 
 
 def _cross_references(
-    text: str, start: int, end: int, own: str, articles: Collection[str], laws: Mapping[str, str]
+    text: str,
+    start: int,
+    end: int,
+    own: str,
+    articles: Collection[str],
+    laws: Mapping[str, str],
+    law_articles: Mapping[str, Collection[str]],
 ) -> tuple[dict[str, Any], ...]:
+    parent = _PARENT_LAW.search(text)
     found: dict[tuple[str | None, str], dict[str, Any]] = {}
     mentioned: str | None = None  # `같은 법`이 가리키는 법령
     previous: tuple[int, str | None] | None = None  # 직전 조문의 (끝 위치, 법령)
@@ -280,6 +295,8 @@ def _cross_references(
             mentioned = law
         elif m["same"] and mentioned:
             law = mentioned + (f" {m['sub'].strip()}" if m["sub"] else "")
+        elif m["parent"] and parent:
+            law = parent[1]
         elif previous and _LISTING.fullmatch(text, previous[0], m.start()):
             law = previous[1]
         previous = (m.end(), law) if m["ref"] else None
@@ -289,7 +306,12 @@ def _cross_references(
             continue
         # 뒤쪽 문장 하나 안에서 '준용' 여부를 본다.
         sentence = re.split(r"[.\n]", text[m.end() : end], maxsplit=1)[0]
-        in_corpus = law in laws if law else bool(article and article[0] in articles)
+        if law is None:
+            in_corpus = bool(article and article[0] in articles)
+        else:
+            # 발췌해 실은 법령(민법 등)은 법령명만 보고 `있음`으로 판단하면 안 된다.
+            known = law_articles.get(laws[law]) if law in laws else None
+            in_corpus = law in laws and (article is None or known is None or article[0] in known)
         found.setdefault(
             (law, ref),
             {
@@ -327,7 +349,11 @@ def _pack(groups: list[list[_Part]], limit: int) -> list[tuple[int, int]]:
 
 
 def _structured(
-    text: str, doc_type: str, id_prefix: str, known_laws: Mapping[str, str]
+    text: str,
+    doc_type: str,
+    id_prefix: str,
+    known_laws: Mapping[str, str],
+    law_articles: Mapping[str, Collection[str]],
 ) -> ChunkedDocument:
     sections = _sections(text, doc_type)
     if not any("조" in s.label for s in sections):
@@ -344,7 +370,9 @@ def _structured(
             for clause in _special_clauses(text, section):
                 unit = _unit(text, id_prefix, clause.number, clause.start, clause.end)
                 units.append(unit)
-                refs = _cross_references(text, clause.start, clause.end, "", articles, known_laws)
+                refs = _cross_references(
+                    text, clause.start, clause.end, "", articles, known_laws, law_articles
+                )
                 chunks.append(
                     Chunk(
                         unit.content,
@@ -379,11 +407,11 @@ def _structured(
                 for i in _items(text, section.body, section.end)
             ]
 
-        lead = ""
+        lead = f"{section.heading}\n" if section.heading else ""
         spans = [(section.start, section.end)]
         if len(whole.content) > MAX_ARTICLE_CHARS and len(groups) > 1:
             head_end = _trim(text, section.start, paragraphs[0].start)[1]
-            lead = text[section.start : head_end] + "\n"
+            lead += text[section.start : head_end] + "\n"
             spans = _pack(groups, MAX_ARTICLE_CHARS - len(lead))
             # 조 전체는 어느 청크에도 다 들어가지 않는다. 연결하면 프롬프트에 없던 항을 인용할 수
             # 있게 되므로 빼고, 항보다 앞에 본문이 있을 때만 그 부분을 조 단위로 남긴다.
@@ -403,10 +431,10 @@ def _structured(
                         u.canonical_id
                         for u in section_units
                         if (start <= u.char_start and u.char_end <= end)
-                        or (lead and u.char_start == section.start)
+                        or (len(spans) > 1 and u.char_start == section.start)
                     ),
                     False,
-                    _cross_references(text, start, end, label, articles, known_laws),
+                    _cross_references(text, start, end, label, articles, known_laws, law_articles),
                 )
             )
     return ChunkedDocument(units, chunks)
@@ -462,11 +490,13 @@ def chunk_document(
     doc_type: DocType,
     id_prefix: str,
     known_laws: Mapping[str, str] | None = None,
+    law_articles: Mapping[str, Collection[str]] | None = None,
 ) -> ChunkedDocument:
     """id_prefix 예: `statute:{doc_key}:{시행일}`, `contract:{doc_id}:v1`, `case_doc:{doc_id}:v1`.
 
     known_laws: 코퍼스에 있는 법령명 → doc_key.
+    law_articles: doc_key → 실제로 실린 조 번호. 발췌본에 없는 조를 `있음`으로 적지 않는다.
     """
     if doc_type == "case_doc":
         return _paragraph_windows(text, id_prefix, "p")
-    return _structured(text, doc_type, id_prefix, known_laws or {})
+    return _structured(text, doc_type, id_prefix, known_laws or {}, law_articles or {})

@@ -20,7 +20,7 @@ not_person:
    명도, 명도일, 주식회사, 차임, 월차임, 월세, 전세, 보증금, 계약금, 중도금, 잔금, 관리비, 소재지, 목적물, 특약]
 
 # 로컬 이름·주소 탐지 모델. 파일이 없거나 해시가 다르면 업로드·사실관계 접수를 막는다(Fail-closed).
-# 설치: cd backend && uv run python -m app.pii.model_files
+# 설치: cd backend && uv run python -m app.core.model_files
 ner:
   repo: Timu-code/hahoe-ko-pii-ner
   revision: d7a266bfad4bdd511a9c25f5425f6413b8e004c7

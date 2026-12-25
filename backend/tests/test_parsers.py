@@ -97,3 +97,14 @@ def test_size_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(parsers, "MAX_FILE_BYTES", 3)
     with pytest.raises(parsers.FileTooLargeError):
         parse_file("a.txt", b"1234")
+
+
+def test_docx_header_table_is_reported() -> None:
+    d = docx.Document()
+    d.add_paragraph("임대차 계약서 본문입니다.")
+    header = d.sections[0].header
+    header.is_linked_to_previous = False
+    header.add_table(1, 1, docx.shared.Cm(5)).cell(0, 0).text = "문서번호"
+    out = io.BytesIO()
+    d.save(out)
+    assert "머리글" in parse_file("a.docx", out.getvalue()).warnings[0]

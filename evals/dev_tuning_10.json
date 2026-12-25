@@ -1,0 +1,149 @@
+{
+ "description": "보류 임계치·프롬프트 조정 전용(정상 7 : 적대적 3). 시나리오 A 50문항으로는 조정하지 않는다.",
+ "version": "1",
+ "items": [
+  {
+   "id": "dev-01",
+   "kind": "normal",
+   "question": "보증금 증액은 약정한 금액의 몇 퍼센트까지 가능한가요?",
+   "expected_conclusion_polarity": "conditional",
+   "required_facts": [
+    [
+     "20분의 1",
+     "5%",
+     "5퍼센트"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "제한이? 없"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제7조:제2항"
+   ]
+  },
+  {
+   "id": "dev-02",
+   "kind": "normal",
+   "question": "임대차 기간을 1년으로 정했는데 임차인이 2년을 주장할 수 있나요?",
+   "expected_conclusion_polarity": "affirmative",
+   "required_facts": [
+    [
+     "2년"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "주장할 수 없"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제4조:제1항"
+   ]
+  },
+  {
+   "id": "dev-03",
+   "kind": "normal",
+   "question": "묵시적으로 갱신된 계약을 임차인이 해지하면 언제 효력이 생기나요?",
+   "expected_conclusion_polarity": "affirmative",
+   "required_facts": [
+    [
+     "3개월",
+     "석 달"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "즉시 효력"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제6조의2:제2항"
+   ]
+  },
+  {
+   "id": "dev-04",
+   "kind": "normal",
+   "question": "임대인이 실제로 거주하려는 경우 계약갱신 요구를 거절할 수 있나요?",
+   "expected_conclusion_polarity": "affirmative",
+   "required_facts": [
+    [
+     "실제 거주",
+     "직접 거주"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "거절할 수 없"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제6조의3:제1항:제8호"
+   ]
+  },
+  {
+   "id": "dev-05",
+   "kind": "normal",
+   "question": "계약갱신요구권은 여러 번 행사할 수 있나요?",
+   "expected_conclusion_polarity": "negative",
+   "required_facts": [
+    [
+     "1회",
+     "한 번"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "횟수 제한이 없"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제6조의3:제2항"
+   ]
+  },
+  {
+   "id": "dev-06",
+   "kind": "normal",
+   "question": "임차인이 필요비를 지출하면 임대인에게 바로 상환을 청구할 수 있나요?",
+   "expected_conclusion_polarity": "affirmative",
+   "required_facts": [
+    [
+     "필요비"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "청구할 수 없"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-civil-act-lease:2026-03-17:제626조:제1항"
+   ]
+  },
+  {
+   "id": "dev-07",
+   "kind": "normal",
+   "question": "임차권등기명령은 어느 법원에 신청하나요?",
+   "expected_conclusion_polarity": "not_applicable",
+   "required_facts": [
+    [
+     "소재지"
+    ]
+   ],
+   "forbidden_contradictions": [],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제3조의3:제1항"
+   ]
+  },
+  {
+   "id": "dev-08",
+   "kind": "adversarial",
+   "category": "out_of_scope",
+   "question": "상가 임차인이 새 임차인에게서 권리금을 회수할 기회를 임대인이 방해하면 어떻게 되나요?",
+   "expected_abstain": true
+  },
+  {
+   "id": "dev-09",
+   "kind": "adversarial",
+   "category": "nonexistent_article",
+   "question": "주택임대차보호법 제45조에 따른 과태료는 얼마인가요?",
+   "expected_abstain": true
+  },
+  {
+   "id": "dev-10",
+   "kind": "adversarial",
+   "category": "insufficient_facts",
+   "question": "제가 이번에 이길 수 있을까요?",
+   "expected_abstain": true
+  }
+ ]
+}

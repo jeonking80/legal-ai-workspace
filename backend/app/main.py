@@ -1,0 +1,129 @@
+"""API 서버: uvicorn app.main:app (작업 프로세스 1개 — 검수 중 원본을 메모리에만 두기 때문)"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import threading
+from collections.abc import AsyncIterator, Callable
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import create_async_engine
+from starlette.formparsers import MultiPartParser
+
+from app.api.deps import Services
+from app.api.routes import MAX_REQUEST_BYTES, router
+from app.core.config import Settings
+from app.core.errors import AppError
+from app.ingestion.documents import DocumentService
+from app.llm.circuit_breaker import BudgetCircuitBreaker
+from app.llm.errors import BudgetError, LLMGatewayError
+from app.llm.gateway import build_gateway
+from app.pii.engine import PiiEngine
+from app.pii.review_store import EphemeralReviewStore
+from app.qa.service import QaService
+from app.retrieval.config import RetrievalConfig
+from app.retrieval.embedding import E5Embedding
+from app.retrieval.indexer import Indexer
+from app.retrieval.keywords import KeywordTokenizer
+from app.retrieval.search import HybridRetriever
+
+logger = logging.getLogger(__name__)
+PURGE_INTERVAL_SECONDS = 60
+
+# 기본값(1MB)을 넘는 업로드는 디스크 임시 파일에 쓰인다. 원본은 메모리에만 둔다.
+MultiPartParser.spool_max_size = MAX_REQUEST_BYTES
+
+
+def lazy_pii(settings: Settings) -> Callable[[], PiiEngine]:
+    """처음 쓸 때 한 번 불러온다. 실패는 기억하지 않아 모델을 설치하면 바로 쓸 수 있다."""
+    loaded: list[PiiEngine] = []
+    lock = threading.Lock()
+
+    def get() -> PiiEngine:
+        with lock:
+            if not loaded:
+                loaded.append(
+                    PiiEngine.from_config(
+                        settings.config_dir / "pii_rules.yaml", settings.models_dir
+                    )
+                )
+            return loaded[0]
+
+    return get
+
+
+async def _purge_loop(documents: DocumentService) -> None:
+    while True:
+        await asyncio.sleep(PURGE_INTERVAL_SECONDS)
+        try:
+            await documents.purge_expired()
+        except Exception:
+            logger.exception("임시 원본 청소 실패")
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = Settings()
+    engine = create_async_engine(settings.database_url)
+    config = RetrievalConfig.load(settings.config_dir)
+    embedder = await asyncio.to_thread(
+        E5Embedding.from_config, config.embedding, settings.models_dir
+    )
+    tokenizer = await asyncio.to_thread(KeywordTokenizer)
+    documents = DocumentService(engine, EphemeralReviewStore(), Indexer(embedder, tokenizer))
+    app.state.services = Services(
+        settings=settings,
+        engine=engine,
+        breaker=BudgetCircuitBreaker(
+            engine, tz=settings.tz, ttl_seconds=settings.reservation_ttl_seconds
+        ),
+        documents=documents,
+        qa=QaService(
+            engine, HybridRetriever(config, embedder, tokenizer), build_gateway(settings, engine)
+        ),
+        pii=lazy_pii(settings),
+    )
+    purge = asyncio.create_task(_purge_loop(documents))
+    try:
+        yield
+    finally:
+        purge.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await purge
+        await engine.dispose()
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="리걸AI 워크스페이스", lifespan=lifespan)
+    app.include_router(router)
+
+    @app.exception_handler(AppError)
+    @app.exception_handler(LLMGatewayError)
+    async def app_error(_: Request, err: Exception) -> JSONResponse:
+        assert isinstance(err, AppError | LLMGatewayError)  # noqa: S101 - 등록한 예외만 온다
+        body: dict[str, Any] = {"code": err.code, "message": str(err)}
+        if isinstance(err, BudgetError):
+            body |= {"report": err.report.as_json()}
+        return JSONResponse(body, status_code=err.http_status)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_: Request, err: RequestValidationError) -> JSONResponse:
+        # 기본 응답은 입력값을 되돌려 주므로(개인정보 포함 가능) 위치와 이유만 남긴다.
+        errors = [{"loc": e["loc"], "msg": e["msg"]} for e in err.errors()]
+        return JSONResponse(
+            jsonable_encoder(
+                {"code": "INVALID_REQUEST", "message": "요청 형식 오류", "errors": errors}
+            ),
+            status_code=422,
+        )
+
+    return app
+
+
+app = create_app()

@@ -1,0 +1,149 @@
+{
+ "description": "검색 재현율 확인용(holdout). 검색 방식을 고칠 때 보지 않고, 고친 뒤에만 측정한다. expected 는 '조' 단위(하나라도 맞으면 적중).",
+ "items": [
+  {
+   "id": "rho-001",
+   "question": "보증금을 다 돌려받기 전까지는 계약이 끝나도 임대차가 유지되는 건가요?",
+   "expected": [
+    "kr-housing-lease-act:제4조"
+   ]
+  },
+  {
+   "id": "rho-002",
+   "question": "갱신요구권은 몇 번까지 쓸 수 있어요?",
+   "expected": [
+    "kr-housing-lease-act:제6조의3"
+   ]
+  },
+  {
+   "id": "rho-003",
+   "question": "월세를 두 번 연체했는데 갱신을 요구하면 거절당할까요?",
+   "expected": [
+    "kr-housing-lease-act:제6조의3",
+    "kr-housing-lease-act:제6조"
+   ]
+  },
+  {
+   "id": "rho-004",
+   "question": "재건축 때문에 나가라고 하는데 재계약을 거절할 수 있는 이유가 되나요?",
+   "expected": [
+    "kr-housing-lease-act:제6조의3"
+   ]
+  },
+  {
+   "id": "rho-005",
+   "question": "보증금 인상은 1년에 한 번만 할 수 있나요?",
+   "expected": [
+    "kr-housing-lease-decree:제8조",
+    "kr-housing-lease-act:제7조"
+   ]
+  },
+  {
+   "id": "rho-006",
+   "question": "임차권등기를 하고 이사해도 우선변제권이 유지되나요?",
+   "expected": [
+    "kr-housing-lease-act:제3조의3"
+   ]
+  },
+  {
+   "id": "rho-007",
+   "question": "은행이 보증금 반환채권을 넘겨받으면 우선변제권도 넘어가나요?",
+   "expected": [
+    "kr-housing-lease-act:제3조의2"
+   ]
+  },
+  {
+   "id": "rho-008",
+   "question": "회사가 직원 숙소로 빌린 집도 보호를 받나요?",
+   "expected": [
+    "kr-housing-lease-act:제3조"
+   ]
+  },
+  {
+   "id": "rho-009",
+   "question": "경매로 집이 팔리면 임차권은 사라지나요?",
+   "expected": [
+    "kr-housing-lease-act:제3조의5"
+   ]
+  },
+  {
+   "id": "rho-010",
+   "question": "확정일자 받을 때 수수료가 드나요?",
+   "expected": [
+    "kr-housing-lease-decree:제7조",
+    "kr-housing-lease-act:제3조의6",
+    "kr-housing-lease-decree:제33조"
+   ]
+  },
+  {
+   "id": "rho-011",
+   "question": "임대인 동의를 받고 다시 세를 준 경우 전차인은 누구에게 의무를 지나요?",
+   "expected": [
+    "kr-civil-act-lease:제630조"
+   ]
+  },
+  {
+   "id": "rho-012",
+   "question": "계약기간을 안 정했을 때 해지를 통보하면 언제 끝나나요?",
+   "expected": [
+    "kr-civil-act-lease:제635조"
+   ]
+  },
+  {
+   "id": "rho-013",
+   "question": "집주인이 수리하겠다고 하면 세입자가 막을 수 있나요?",
+   "expected": [
+    "kr-civil-act-lease:제624조"
+   ]
+  },
+  {
+   "id": "rho-014",
+   "question": "집에 물이 새는데 세입자가 집주인에게 알려야 하나요?",
+   "expected": [
+    "kr-civil-act-lease:제634조"
+   ]
+  },
+  {
+   "id": "rho-015",
+   "question": "월세는 매달 언제 내야 하는 건가요?",
+   "expected": [
+    "kr-civil-act-lease:제633조"
+   ]
+  },
+  {
+   "id": "rho-016",
+   "question": "표준계약서를 꼭 써야 하나요?",
+   "expected": [
+    "kr-housing-lease-act:제30조"
+   ]
+  },
+  {
+   "id": "rho-017",
+   "question": "분쟁조정 결과에 양쪽이 동의하면 어떤 효력이 있나요?",
+   "expected": [
+    "kr-housing-lease-act:제26조"
+   ]
+  },
+  {
+   "id": "rho-018",
+   "question": "보증금 돌려달라는 소송은 소액사건 절차로 할 수 있나요?",
+   "expected": [
+    "kr-housing-lease-act:제13조"
+   ]
+  },
+  {
+   "id": "rho-019",
+   "question": "우선변제 받는 최우선 보증금 합계가 집값의 절반을 넘으면 어떻게 나누나요?",
+   "expected": [
+    "kr-housing-lease-decree:제10조"
+   ]
+  },
+  {
+   "id": "rho-020",
+   "question": "임대인이 집을 못 쓰게 수리해서 살 수 없으면 계약을 끝낼 수 있나요?",
+   "expected": [
+    "kr-civil-act-lease:제625조"
+   ]
+  }
+ ]
+}

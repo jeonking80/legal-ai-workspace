@@ -16,8 +16,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict
 
 from app.core.errors import AppError
+from app.core.model_files import PinnedModel
 from app.pii import patterns
-from app.pii.model_files import NerConfig
 
 
 class PiiEngineUnavailableError(AppError):
@@ -49,6 +49,10 @@ class NerModel(Protocol):
     """로컬 추론 전용. 인물·주소 구간을 돌려준다."""
 
     def find(self, text: str) -> list[PiiSpan]: ...
+
+
+class NerConfig(PinnedModel):
+    config: str
 
 
 class PiiRules(BaseModel):
@@ -169,6 +173,9 @@ class PiiEngine:
         return _merge(spans)
 
     def _is_name(self, name: str) -> bool:
+        # 모델이 긴 문맥에서 `차임`의 `차`처럼 한 글자만 잡는 오탐(이름 뒷글자는 앞에서 복원됨)
+        if re.fullmatch(r"[가-힣]", name):
+            return False
         # 끝부분만 비교하면 `김현재` 같은 실제 이름을 놓치므로 낱말 전체가 같을 때만 뺀다.
         bare = re.sub(r"(?<=..)(?:은|는|이|가|을|를|과|와|의|도)$", "", name)
         return name not in self._rules.not_person and bare not in self._rules.not_person
