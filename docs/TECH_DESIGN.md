@@ -1,15 +1,15 @@
-# 리걸AI 워크스페이스 기술 설계서 (Tech Design) — 초안 v0.2
+# 리걸AI 워크스페이스 기술 설계서 (Tech Design) — v1.0 확정본
 
-- **상태**: 초안 v0.2 (**클로드 `REVIEWER` 최종 재확인 대기 — 높음 6건 및 변경 부분 중심**)
-- **기준 문서**: [PRD.md](PRD.md) v1.0 확정본 (commit `c255fe3`), [AGENTS.md](../AGENTS.md) (commit `c3be186`), `docs/TECH_DESIGN.md` v0.1 (`437b1eb`), `REVIEWER` 독립 검토 (Supermemory `PPbNTsCJzQdEnzqyj9fY7T`)
+- **상태**: **확정본 v1.0** (`REVIEWER` v0.2 조건부 승인 반영 · 해당 diff 최종 확인 후 Phase 1 구현 착수)
+- **기준 문서**: [PRD.md](PRD.md) v1.0 확정본 (commit `c255fe3`), [AGENTS.md](../AGENTS.md) (commit `c3be186`), `docs/TECH_DESIGN.md` v0.2 (`64eee91`), `REVIEWER` 조건부 승인 (Supermemory `fFLKTPmwo4D6mczkrwfrLX`)
 - **대상 도메인**: `주택임대차` (`주택임대차보호법` · `민법 임대차` · 표준임대차계약서 · Phase 2 관련 공개 판례 10~20건 정적 스냅샷)
-- **범위**: PRD 8.3 인계 항목 전체 및 v0.1 검토 지적 20건(높음 6 · 중간 8 · 낮음 6) · 중점 검토 5건 반영
+- **범위**: PRD 8.3 인계 항목 전체 · v0.1 검토 20건 · v0.2 조건부 승인 보완 13건(중간 6 · 낮음 7) 반영 완료
 
 ---
 
 ## 1. 기술 스택 및 시스템 아키텍처
 
-### 1.1 기술 스택 선정 (v0.2)
+### 1.1 기술 스택 선정 (v1.0)
 
 | 계층 | 선정 기술 | 선정 근거 |
 | --- | --- | --- |
@@ -132,14 +132,14 @@ legal-ai-workspace/
 | --- | --- | --- |
 | **검색 청크** (`document_chunks`) | LLM 컨텍스트에 주입하는 **문맥 보존 단위** | - **`statute` (법령)**: `제N조(제목)` 단위(≤1,200자는 1청크; 초과 시 항 분할 + 조 제목/상위 본문 prepend + `"다만"`·`"그러나"`·`"전항"`·`"제M항에도 불구하고"` 단서·예외 항은 직전 본문 항과 강제 병합). `"제O조를 준용한다"` 패턴은 `cross_references` JSONB에 저장하며 코퍼스 외 법령은 `{"ref": "...", "in_corpus": false}`(`"코퍼스 외 참조"`)로 표시.<br>- **`contract` (계약서)**: `제N조`, `특약사항 제K항`(`is_special_clause=true`), `별표` 단위.<br>- **`precedent` (판례, Phase 2)**: 사건 메타 + `판시사항` + `판결요지 [N]`(사건번호·선고일·법원명 prepend).<br>- **`case_doc` (사건 문서·사실관계)**: `masked_text` 기준 문단·날짜별 타임라인 단위(500~800자, 오버랩 10~15%). |
 | **임베딩 세그먼트** (`embedding_segments`) | 512토큰 한도 내 **무손실 벡터 색인 단위** | - 부모 `document_chunks`를 **모델 토크나이저 기준 최대 `450토큰` 이하**(문장·항 경계 우선, 오버랩 50토큰)로 분할하고 **`"passage: "` 접두어를 포함한 실제 입력 토큰 수가 `512` 이하**인지 검사.<br>- 초과 시 Silent Truncation을 금지하고 **`EmbeddingTokenLimitError`로 색인 즉시 실패(Fail-fast)**. |
-| **인용 단위** (`citation_units`) | 조·항·호 단위 **결정론적 인용 식별자·오프셋 기준** | - `document_chunks` 내부의 세부 조·항·호·특약·판결요지·문단마다 독립 행을 생성해 `canonical_citation_id (UNIQUE)`, `chunk_id (FK)`, `char_start`, `char_end`, `span_sha256`, `content`를 보관.<br>- 조 전체 청크(`제6조의3`) 안에 제1항~제5항이 함께 있어도 `statute:kr-housing-lease-act:2026-01-01:제6조의3:제5항` 인용 ID가 정확히 검증됨. |
+| **인용 단위** (`citation_units` + **`chunk_citation_units`**) | 조·항·호 단위 **결정론적 인용 식별자·오프셋 기준 (N:M 매핑)** | - `document_chunks` 내부의 세부 조·항·호·특약·판결요지·문단마다 독립 `citation_units` 행을 생성(`canonical_citation_id UNIQUE`, `char_start`, `char_end`, `span_sha256`, `content`)하고, 조 분할 시 상위 본문 prepend·`case_doc` 10~15% 오버랩으로 **한 인용 단위가 여러 청크에 속할 수 있으므로 다대다 연결 테이블 `chunk_citation_units(chunk_id, citation_unit_id)`**로 연결한다.<br>- **포함 범위 규칙**: 항 단위(`제6조의3:제1항`)의 `content`는 **항 본문 + 하위 호 및 단서 전체**를 포함하고, 호 단위(`제6조의3:제1항:제1호`)는 **해당 호 텍스트만** 별도 `citation_unit`으로 등록한다. |
 
 ### 2.3 하이브리드 검색 (정확 코사인 Max-pool + `kiwipiepy`/FTS + RRF)
 1. **키워드 검색**: 색인/질의 텍스트를 `kiwipiepy`로 명사·동사 어간 + 조문 패턴(`제3조`, `제6조의3`, `2020다12345`) 토큰으로 변환해 `document_chunks.kiwi_tokens_tsv`(GIN 인덱스) 검색 수행.
 2. **의미 검색**: 질의에 **`"query: "` 접두어**를 붙여 384차원 벡터 생성 → `embedding_segments`에 **정확 코사인 유사도(Sequential Scan)** 수행 → 부모 `document_chunk_id`별 최고 유사도로 Max-pool 집계(Top-K=20).
 3. **결합 및 필터**: RRF(`score = 1/(k + r_vec) + 1/(k + r_fts)`, `k=60`)는 **순위 결합 전용**으로만 사용해 상위 `N=6~8` 부모 청크 선별(Phase 1은 `phase <= 1` 코퍼스 + 접근 권한 있는 선택 문서만 대상).
 4. **보류 1차 신호 (RRF 제외)**: RRF는 순위만 반영하므로 보류 판단에서 **완전히 제외**한다. 검색 결과가 0건이거나 **`max_cosine_sim`과 키워드/조문번호 일치 점수가 `evals/dev_tuning_10.json`으로 보정한 임계치 미만**이면 저신뢰/보류 경로로 유도한다.
-5. **Phase 1 검색 품질 게이트**: `Recall@6` / `Recall@8`을 측정해 임계치 미달 시 장문 로컬 임베딩 모델(`BAAI/bge-m3`)과 비교한다.
+5. **Phase 1 검색 품질 게이트**: `Recall@6` / `Recall@8`을 측정해 임계치 미달 시 장문 로컬 임베딩 모델(`BAAI/bge-m3`, 1024차원)과 비교한다. *(전환 시 Alembic 벡터 차원 마이그레이션 `VECTOR(384) → VECTOR(1024)` 및 `embedding_segments` 전체 재색인 필수.)*
 
 ### 2.4 세부 인용 식별 스키마 및 결정론적 `CitationVerifier`
 - **표준 인용 식별자 (`citation_units.canonical_citation_id`)**:
@@ -152,6 +152,7 @@ legal-ai-workspace/
   {
     "abstained": false,
     "abstain_reason": null,
+    "conclusion_polarity": "affirmative",
     "answer_segments": [
       {
         "claim": "주장 문장",
@@ -166,11 +167,12 @@ legal-ai-workspace/
     ]
   }
   ```
+  - `conclusion_polarity` 허용 값: `"affirmative"` | `"negative"` | `"conditional"` | `"not_applicable"` (`abstained=true`일 때 `"not_applicable"` 고정).
 - **결정론적 검증 (`CitationVerifier.verify()`, 토큰 0 — 6단계)**:
   1. **허용 청크 제한**: `chunk_id`가 실제 프롬프트에 주입된 `allowed_prompt_chunk_ids`에 포함되는지 확인(미주입 청크 인용 차단).
-  2. **ID 상호 대응 확인**: `citation_units`에 `canonical_citation_id`가 실존하고, **`unit.chunk_id == citation.chunk_id`**인지 확인.
-  3. **시나리오 B 역변환**: 당사자 통합 별칭(`[케이스:임대인1]` 등)으로 치환된 텍스트에서 생성된 `quoted_span`은, 해당 문서의 **1:1 단사 역매핑(`DraftEntityBinding`)**을 통해 원래 가명 토큰(`[인물A]`) 기준으로 역변환한 뒤 기준본과 비교하고 원문 기준 오프셋(`char_start`~`char_end`)을 산출한다.
-  4. **최소 길이 · 무의미 구절 차단**: 공백·문장부호 제외 `quoted_span` 길이가 **`≥ 8자`**여야 한다(단, 인용 단위 `unit.content` 자체가 8자 미만인 단문 조항/특약에 한해 단위 전문 완전 일치를 예외 허용). 단독 일반 명사(`임대인`, `임차인`, `보증금`)나 가명 토큰 단독(`[인물A]`) 인용은 즉시 거부.
+  2. **ID 상호 대응 확인 (N:M)**: `citation_units`에 `canonical_citation_id`가 실존하고, **`chunk_citation_units`에 `(citation.chunk_id, unit.id)` 연결 행이 존재하는지** 확인.
+  3. **시나리오 B 전 가명 역변환**: 인물(`[케이스:임대인1]` 등) 및 비인물(`[문서1:주소1]`, `[케이스:목적물주소1]`, `[문서1:연락처1]`, `[문서1:계좌1]` 등) 별칭으로 치환된 텍스트에서 생성된 `quoted_span`은, 해당 문서의 **1:1 단사 역매핑(`DraftEntityBinding`)**을 통해 원래 문서 가명 토큰(`[인물A]`, `[주소1]` 등) 기준으로 역변환한 뒤 기준본과 비교하고 원문 기준 오프셋(`char_start`~`char_end`)을 산출한다.
+  4. **최소 길이 · 무의미 구절 차단**: 공백·문장부호 제외 `quoted_span` 길이가 **`≥ 8자`**여야 한다(단, 인용 단위 `unit.content` 자체가 8자 미만인 단문 조항/특약에 한해 단위 전문 완전 일치를 예외 허용). 단독 일반 명사(`임대인`, `임차인`, `보증금`)나 가명 토큰 단독(`[인물A]`, `[주소1]`) 인용은 즉시 거부.
   5. **정규화 부분문자열 일치**: 공백·줄바꿈 정규화 후 `unit.content`의 연속 부분문자열인지 대조해 기준본 오프셋과 `span_sha256` 계산.
   6. **Claim 단위 격리 및 전체 실패 보류 강등**:
      - 개별 `citation` 실패 → `rejected_citations`로 격리(**미검증 인용 정상 노출 0건**).
@@ -185,7 +187,7 @@ legal-ai-workspace/
 1. **1차 정규식(결정론적, 체크섬 검증)**: 주민/외국인등록번호(체크섬), 휴대전화/유선전화, 이메일, 계좌번호, 사업자등록번호, 카드번호(Luhn), 도로명/지번 주소 패턴.
 2. **법률 오탐 방어 Allowlist (`config/pii_rules.yaml`)**:
    - `제\d+조(의\d+)?`, `제\d+항`, 사건번호(`\d{4}[가-힣]{1,2}\d+`), 계약/법령 날짜·기간, 보증금/차임 금액, 공공기관명.
-   - **생년월일 보호 우선순위**: `"생년월일"`, `"출생"`, `"출생일"`, `"주민등록번호"` 문맥과 결합된 날짜 또는 6자리 숫자(예: `850101`)는 **날짜 Allowlist에서 명시적으로 제외**하고 항상 PII로 탐지한다.
+   - **생년월일 보호 우선순위**: `"생년월일"`, `"출생"`, `"출생일"`, `"주민등록번호"` 문맥과 결합된 날짜, 6자리 숫자(예: `850101`), 또는 **성명/인물 엔티티 직후 괄호 내 날짜(예: `홍길동(1985.03.12)`)**는 **날짜 Allowlist에서 명시적으로 제외**하고 항상 PII로 탐지한다.
 3. **2차 로컬 한국어 NER (비-LLM, CPU 추론, Fail-closed)**:
    - 선정 기준: 허용적 라이선스(비-AGPL) · 메모리 상한 · CPU 지연 · Hugging Face 리비전 SHA 고정(`config/pii_rules.yaml`).
    - Phase 1 구현 시 `evals/pii_benchmark.json`으로 후보 비교 후 확정(Recall `≥ 98%`, Precision `≥ 90%`).
@@ -201,14 +203,17 @@ legal-ai-workspace/
   2. DB `COMMIT` 성공 직후 `EphemeralReviewStore.delete(review_session_id)` 실행.
   3. 삭제 실패 시 해당 항목에 `purge_pending=true` 플래그를 세우고 재시도 큐 + 오류 로그를 남긴다(TTL `30분` 청소 작업이 2차 안전망으로 자동 파기 및 `PII_TEMP_EXPIRED_PURGED` 기록).
   4. DB `COMMIT` 실패(롤백) 시에는 임시 저장소를 삭제하지 않아 사용자가 검수 확정을 재시도할 수 있게 유지한다.
-- **단일 기준본**: 공개 코퍼스는 원문, 업로드·가상 사건 문서(`case_doc`)는 **`masked_text`**가 단일 기준본.
+- **단일 기준본**: 공개 코퍼스(`is_public_corpus=true`)는 원문, **비공개 업로드 문서 전체(`is_public_corpus=false`: 업로드 계약서 · `case_doc`)**는 **`masked_text`**가 단일 기준본.
 
-### 3.3 문서 결합 시 가명 인덱스 충돌 방지 (`DraftEntityBinding`)
+### 3.3 문서 결합 시 전 가명 인덱스 충돌 방지 (`DraftEntityBinding`)
 - **문맥 힌트 동적 생성(별도 미저장)**: `documents` 테이블에 `context_hint`를 영구 저장하지 않는다. 시나리오 B 결합 화면 조회 시 **이미 검수 확정된 `masked_text`에서 해당 토큰 주변 1줄을 동적으로 추출**해 표시한다(별도 PII 유입 경로 원천 차단).
+- **전체 가명 유형 충돌 방지 (`[인물*]`, `[주소*]`, `[연락처*]`, `[계좌*]`, `[식별번호*]`)**:
+  - **인물(`[인물*]`)**: 결합 단계에서 당사자 역할/동일인 매칭 확인 필수(`[케이스:임대인1]`, `[케이스:임대인2]` 등).
+  - **비인물(`[주소*]`, `[연락처*]`, `[계좌*]`, `[식별번호*]`)**: 기본값으로 **문서/소스 접두어가 붙은 고유 별칭(`[문서1:주소1]`, `[사실관계:주소1]`)을 자동 부여**해 미확인 충돌을 원천 차단하고, 사용자가 동일 대상이라고 확인한 항목만 공통 별칭(`[케이스:목적물주소1]`)으로 선택 통합한다.
 - **문서별 1:1 단사(Injective) 매핑 강제**:
-  - **동일 문서 내 서로 다른 토큰**(`[인물A]`, `[인물B]`)을 동일한 케이스 별칭으로 매핑하면 HTTP `422 DUPLICATE_ALIAS_IN_DOCUMENT`로 거부한다. 공동임대인 등은 반드시 `[케이스:임대인1]`, `[케이스:임대인2]`처럼 고유 별칭을 부여한다.
-  - **서로 다른 문서 간 동일인**만 같은 `case_alias`로 연결을 허용한다.
-  - 이 제약 덕분에 모든 문서에서 **`case_alias ↔ doc_token` 역매핑이 100% 결정론적으로 유일**해지며 `CitationVerifier`의 역변환 정합성이 수학적으로 보장된다.
+  - **동일 문서 내 서로 다른 토큰**(`[인물A]`·`[인물B]`, `[주소1]`·`[주소2]`)을 동일한 케이스 별칭으로 매핑하면 HTTP `422 DUPLICATE_ALIAS_IN_DOCUMENT`로 거부한다.
+  - **서로 다른 문서 간 동일 대상**만 같은 별칭 연결을 허용한다.
+  - 모든 가명 유형에서 **`case_alias ↔ doc_token` 역매핑이 100% 결정론적으로 유일**해지며 `CitationVerifier`의 역변환 정합성이 보장된다.
 
 ### 3.4 전 경로 마스킹 가드 (`PiiSanitizationMiddleware`)
 - 적용 경계: 외부 LLM 추론 API 호출 직전 / 외부 임베딩 API 호출 직전(향후 구현 시) / 영구 DB 저장 직전(`audit_logs.detail_json`, `llm_response_cache`, `evals/replay_fixtures/`).
@@ -219,48 +224,58 @@ legal-ai-workspace/
 ## 4. 다단계 서면 초안 Agent 및 독립 인용 재검증 (Phase 2)
 
 ### 4.1 결정론적 상태 머신 (`DraftWorkflowEngine`)
-단계별 DB 스냅샷(`draft_steps`)과 예산 중단·오류·직접 수정 상태를 모두 포함한다.
+단계별 DB 스냅샷(`draft_steps`), 예산 중단·복구 지점(`resume_step`), 오류, 직접 수정 상태를 모두 포함한다.
 
 ```mermaid
 stateDiagram-v2
     [*] --> INPUT_FACTS
     INPUT_FACTS --> PII_REVIEW_AND_BINDING
-    PII_REVIEW_AND_BINDING --> FACT_STRUCTURING: "검수·단사 매칭 확정(원본 폐기)"
+    PII_REVIEW_AND_BINDING --> FACT_STRUCTURING: "검수·전 가명 단사 매칭 확정(원본 폐기)"
     FACT_STRUCTURING --> RETRIEVAL: "경량 모델"
     RETRIEVAL --> ISSUE_CHECKLIST: "검색(토큰 0)"
     ISSUE_CHECKLIST --> DRAFT_GENERATION: "주력 모델"
     DRAFT_GENERATION --> INDEPENDENT_VERIFICATION: "주력 모델"
     INDEPENDENT_VERIFICATION --> PENDING_REVIEWER_APPROVAL: "1차 결정론 + 2차 독립 쌍 대조"
-    PENDING_REVIEWER_APPROVAL --> APPROVED: "검토자 승인(버전 해시 일치)"
-    PENDING_REVIEWER_APPROVAL --> REJECTED: "검토자 반려(피드백 PII 검사)"
+    PENDING_REVIEWER_APPROVAL --> APPROVED: "배정 검토자 승인(3자 해시 일치)"
+    PENDING_REVIEWER_APPROVAL --> REJECTED: "배정 검토자 반려(피드백 PII 검사)"
     PENDING_REVIEWER_APPROVAL --> USER_EDITING: "실무자 직접 수정"
-    REJECTED --> DRAFT_GENERATION: "스냅샷 재사용 재실행"
+    REJECTED --> USER_EDITING: "실무자 직접 수정 반영"
+    REJECTED --> DRAFT_GENERATION: "스냅샷 재사용 AI 재실행"
     USER_EDITING --> INDEPENDENT_VERIFICATION: "수정본 PII 검사 후 재검증 필수"
-    FACT_STRUCTURING --> PAUSED_BUDGET: "예산/작업 상한 도달"
-    ISSUE_CHECKLIST --> PAUSED_BUDGET: "예산/작업 상한 도달"
-    DRAFT_GENERATION --> PAUSED_BUDGET: "예산/작업 상한 도달"
-    INDEPENDENT_VERIFICATION --> PAUSED_BUDGET: "예산/작업 상한 도달"
-    PAUSED_BUDGET --> DRAFT_GENERATION: "상한 상향/해제 후 스냅샷 재개"
-    DRAFT_GENERATION --> FAILED: "복구 불가 오류"
-    FAILED --> DRAFT_GENERATION: "수동 재시도"
+    FACT_STRUCTURING --> PAUSED_BUDGET: "예산/작업 상한 도달(resume_step 저장)"
+    RETRIEVAL --> PAUSED_BUDGET: "예산/작업 상한 도달(resume_step 저장)"
+    ISSUE_CHECKLIST --> PAUSED_BUDGET: "예산/작업 상한 도달(resume_step 저장)"
+    DRAFT_GENERATION --> PAUSED_BUDGET: "예산/작업 상한 도달(resume_step 저장)"
+    INDEPENDENT_VERIFICATION --> PAUSED_BUDGET: "예산/작업 상한 도달(resume_step 저장)"
+    state "저장된 resume_step 복귀" as RESUME
+    PAUSED_BUDGET --> RESUME: "상한 상향/해제 후 재개"
+    FACT_STRUCTURING --> FAILED: "복구 불가 오류(resume_step 저장)"
+    RETRIEVAL --> FAILED: "복구 불가 오류(resume_step 저장)"
+    ISSUE_CHECKLIST --> FAILED: "복구 불가 오류(resume_step 저장)"
+    DRAFT_GENERATION --> FAILED: "복구 불가 오류(resume_step 저장)"
+    INDEPENDENT_VERIFICATION --> FAILED: "복구 불가 오류(resume_step 저장)"
+    FAILED --> RESUME: "수동 재시도"
     APPROVED --> [*]
 ```
 
-- **직접 수정 재검증 강제**: 실무자가 초안을 직접 수정(`USER_EDITING`)하면 조건부 PII 검사를 거친 뒤 **반드시 `INDEPENDENT_VERIFICATION`을 재통과**해야 `PENDING_REVIEWER_APPROVAL`로 복귀할 수 있다.
+- **`resume_step` 정확 복귀 규칙**: `PAUSED_BUDGET` 또는 `FAILED` 전이 시 **중단된 정확한 단계명(`FACT_STRUCTURING` ~ `INDEPENDENT_VERIFICATION`)을 `draft_runs.resume_step`에 기록**한다. 상한 상향/해제 또는 수동 재시도 시 무조건 `DRAFT_GENERATION`으로 가지 않고 `resume_step`으로 정확히 복귀해 단계 건너뛰기와 불필요한 재호출(토큰 낭비)을 모두 막는다.
+- **직접 수정 재검증 강제**: 실무자가 초안을 직접 수정(`USER_EDITING`, `PENDING_REVIEWER_APPROVAL` 또는 `REJECTED` 상태에서 진입)하면 조건부 PII 검사를 거친 뒤 **반드시 `INDEPENDENT_VERIFICATION`을 재통과**해야 `PENDING_REVIEWER_APPROVAL`로 복귀할 수 있다.
 - **최대 단계·재시도 상한**: 상태 전이당 LLM 자동 재시도 최대 `1회`(JSON 파싱 실패 한정), 1회 실행당 LLM 호출 최대 `6회`.
 
 ### 4.2 2계층 독립 인용 재검증
-1. **1차 검증 (결정론적 코드, 토큰 0)**: 2.4절 `CitationVerifier` 6단계 수행(역변환·허용청크·ID 상호 대응·최소 길이·Claim 격리, 미검증 노출 `0건`).
+1. **1차 검증 (결정론적 코드, 토큰 0)**: 2.4절 `CitationVerifier` 6단계 수행(전 가명 역변환·허용청크·`chunk_citation_units` N:M 상호 대응·최소 길이·Claim 격리, 미검증 노출 `0건`).
 2. **2차 검증 (독립 컨텍스트 LLM, Fresh Context)**: 초안 생성 이력 0 전달, 1차 통과 `(claim_sentence, verified_source_snippet)` 쌍만 **경량 모델**로 판정(`SUPPORTED` / `INSUFFICIENT` / `CONTRADICTED` + 1문장 근거). `CONTRADICTED`·`INSUFFICIENT`는 정상 배지 부여 금지 및 강제 강조.
 
-### 4.3 승인 직무 분리 및 버전 해시 바인딩 (`ApprovalService`)
+### 4.3 승인 직무 분리 · 배정 검토자 · 3자 버전 해시 검증 (`ApprovalService`)
 - `INDEPENDENT_VERIFICATION` 완료 시 초안 정규화 JSON의 SHA-256을 `draft_runs.verified_content_sha256`에 저장.
-- `POST /api/drafts/{id}/approve` 요청은 `expected_content_sha256`을 필수로 받으며 다음을 강제한다:
+- `POST /api/drafts/{id}/approve` 요청은 `expected_content_sha256`을 필수로 받으며 다음을 강제한다(`/reject`는 배정·역할·상태 동일 검증):
   - `current_user.role != "reviewer"` → `403 FORBIDDEN`
   - `draft.author_id == current_user.id` → `403 SELF_APPROVAL_FORBIDDEN`
+  - `draft.reviewer_id IS NULL` → `409 REVIEWER_NOT_ASSIGNED`
+  - `draft.reviewer_id != current_user.id` → `403 NOT_ASSIGNED_REVIEWER`
   - `draft.status != "PENDING_REVIEWER_APPROVAL"` → `409 INVALID_STATE`
-  - `expected_content_sha256 != draft.verified_content_sha256` → `409 VERSION_CONFLICT` (검증 이후 변조·TOCTOU 차단)
-- 승인·내보내기 응답에는 항상 `"본 초안에는 가명([케이스:임대인1] 등)이 유지되며, 실제 제출용 실명 기입은 시스템 외부 수작업으로 진행해야 합니다."` 문구를 동봉한다.
+  - **3자 해시 일치 검증**: `expected_content_sha256 == draft.verified_content_sha256 == sha256(canonical(draft.final_draft_json))` (하나라도 불일치 시 `409 VERSION_CONFLICT` — 검증 이후 DB 변조 및 TOCTOU 차단)
+- 승인·내보내기 응답에는 항상 `"본 초안에는 가명([케이스:임대인1], [문서1:주소1] 등)이 유지되며, 실제 제출용 실명 기입은 시스템 외부 수작업으로 진행해야 합니다."` 문구를 동봉한다.
 
 ---
 
@@ -277,15 +292,19 @@ stateDiagram-v2
    - 실응답 캐시(`llm_response_cache`)와 Mock/Replay(`evals/replay_fixtures/`)를 물리적으로 분리해 테스트 응답이 실응답 캐시에 섞이지 않게 한다.
    - 캐시 키: `sha256(provider, model, prompt_version, system_hash, messages_json, params_json)`.
    - **모든 실호출 `eval_*` 목적(`eval_single`, `eval_repeat`, `eval_compare`)은 LLM 응답 캐시 읽기를 무조건 Bypass**(저장만 허용; 임베딩 캐시는 유지).
-3. **`ALLOW_LIVE_LLM` 하드 게이트 + 미보정(`pending`) 차단**:
+3. **`ALLOW_LIVE_LLM` 하드 게이트 + 작업별 미보정(`pending`) 차단**:
    - 기본값 `ALLOW_LIVE_LLM=false`. `false`일 때 `mock|replay`는 Fixture 반환(실호출 0), `live`는 `LiveLLMDisabledError` 차단.
-   - `budget_policies.calibration_status == 'pending'`일 때는 **`calibration_demo` 및 승인된 `smoke_1_3` 목적(모두 `demo_temp_cap` 적용) 외의 모든 실호출을 `CalibrationRequiredError`로 거부**한다.
+   - **`calibration_status`는 작업 `scope` 행별(`qa_single`, `eval_run`, `draft_agent`)로 독립 판정**한다. *(예: Phase 1 보정 완료 후에도 `draft_agent`는 Phase 2 실측 시연 전까지 `pending` 유지.)*
+   - 해당 `scope`가 `pending`일 때는 `calibration_demo` 및 승인된 `smoke_1_3` 목적만 허용하되, **`demo_temp_cap IS NULL`이면 시연·스모크도 `CalibrationRequiredError`로 Fail-closed 거부**한다.
 4. **Pre-flight 원자적 예약 & 3단계 스코프 상한 검사 (`BudgetCircuitBreaker`)**:
    - DB 트랜잭션 내 `SELECT ... FROM budget_policies WHERE ... FOR UPDATE` 행 잠금으로 동시 요청 우회를 차단하고, 최악 추정치(`estimated_input + max_output`)를 `token_reservations` 테이블에 예약(`status='reserved'`)한다.
-   - **3단계 스코프 구분** (요청 1건 초과가 전체 잠금으로 번지지 않도록 분리):
-     1. **요청 단위(`request`)**: 상한 초과 시 **해당 요청만 거부**(`400`/`422`), 전체 잠금 없음.
-     2. **작업 단위(`qa_single`, `draft_agent`, `eval_run`)**: 누적+예약 초과 시 **해당 작업만 중단**(`PAUSED_BUDGET`) + 구조화 보고, 전체 잠금 없음.
-     3. **기간 누적(`daily`, `monthly`) · `demo_temp_cap`**: 누적+예약 ≥ `100%` 또는 `hard_stop_locked == true`이면 **전역 `hard_stop_locked=true` 설정** + `TOKEN_HARD_STOP_TRIGGERED` 감사 로그 + 구조화 리포트(`consumed_tokens`, `estimated_cost_usd`, `exceeded_scope`, `stopped_at_step`, `task_id`) 반환(**폴백 우회 절대 금지**).
+   - **3단계 스코프 구분** (불필요한 전역 잠금 방지):
+     1. **요청 단위(`request`)**: 상한 초과 시 **해당 요청만 거부**(`400`/`422`), 전역 잠금 없음.
+     2. **작업 단위(`qa_single`, `draft_agent`, `eval_run`)**: 누적+예약 초과 시 **해당 작업만 중단**(`PAUSED_BUDGET`, `resume_step` 저장) + 구조화 보고, 전역 잠금 없음.
+     3. **기간 누적(`daily`, `monthly`) · `demo_temp_cap`**:
+        - 이미 `hard_stop_locked == true`이면 즉시 `BudgetHardStopError` 차단.
+        - **예약분만으로 100% 초과**(실제 정산 누적 `< 100%`, `실제 + 예약 ≥ 100%`)인 경우: **해당 요청만 거부(`429 BUDGET_INSUFFICIENT_FOR_REQUEST`)하고 전역 잠금은 걸지 않는다**(예약은 미생성 또는 즉시 `released`).
+        - **실제 누적(`actual + timeout_estimated`) ≥ `100%`**인 경우에만 전역 `hard_stop_locked=true` 설정 + `TOKEN_HARD_STOP_TRIGGERED` 감사 로그 + 구조화 리포트(`consumed_tokens`, `estimated_cost_usd`, `exceeded_scope`, `stopped_at_step`, `task_id`) 반환(**폴백 우회 절대 금지**).
    - 기간 누적 **`80%`** 도달 시 `TOKEN_WARNING_80` 감사 로그 + UI 경고 배너.
 5. **Provider 호출 & 오류 분류기 (`error_classifier.py`)**:
    - 1순위 `Claude API` 호출. 오류 응답을 아래 3등급으로 엄격히 분류한다:
@@ -294,15 +313,16 @@ stateDiagram-v2
 | --- | --- | --- |
 | **전역 Hard Stop (지출 한도·결제)** | - Claude `429` **with `error.details.error_code == "enforced_spend_limit_reached"`** (공식 문서 확인)<br>- 사용자 설정 지출 한도 `400` / 결제 오류 `402`<br>- Gemini 지출 한도 초과 / `BILLING_DISABLED` | **폴백 금지 · 재시도 금지**, 전역 `hard_stop_locked=true` 설정 + `TOKEN_HARD_STOP_TRIGGERED` 기록 + 즉시 중단·보고 |
 | **즉시 실패 (인증·요청 오류)** | `401` / `403` 인증·권한 오류, 일반 `400` 스키마 오류 | **폴백 금지 · 재시도 금지**(예산 잠금은 걸지 않음), 오류 보고 |
-| **폴백 허용 (일시 가용성 장애)** | `500`/`502`/`503`/`529`(overloaded), 네트워크 `timeout`, 지출 한도 코드가 없는 순수 속도 제한 `429` | `req.allow_fallback == true`일 때만 2순위 `Gemini API` 폴백 (**모든 `eval_*` 실행은 `allow_fallback=false` 고정 → 실패 처리**) |
+| **폴백 허용 (일시 가용성 장애)** | `500`/`502`/`503`/`529`(overloaded), 네트워크 `timeout`, 지출 한도 코드가 없는 순수 속도 제한 `429` | `req.allow_fallback == true`일 때만 2순위 `Gemini API` 폴백 (**모든 `eval_*` 실행은 `allow_fallback=false` 고정 → 실패 처리**). **기존 Claude 예약을 정산/해제한 뒤 Gemini 단가 기준 별도 예약 생성 후 호출.** |
 
-6. **Post-flight 원장 정산 (timeout 보수적 계상 포함)**:
+6. **Post-flight 원장 정산 · 타임아웃 · 고아 예약 정리**:
    - 정상 응답: `token_reservations`를 `settled`로 전환하고 실제 `input_tokens`, `output_tokens`, `estimated_cost_usd`를 `token_usage_ledger`에 원자적 `INSERT` + PII 스크러빙 통과본을 `llm_response_cache`에 저장.
-   - **타임아웃(`timeout`) 발생**: 공급자 측 과금 가능성을 반영해 **예약된 최악 추정치를 `status='timeout_estimated'`로 원장에 기록**한다(실패 응답으로 누락 방지).
-   - 정산 후 기간 누적이 `100%` 이상이면 즉시 `hard_stop_locked=true`.
-7. **잠금 해제 (즉시 재잠금 방지)**:
+   - **타임아웃(`timeout`) 발생**: 공급자 측 과금 가능성을 반영해 **예약된 최악 추정치를 `status='timeout_estimated'`로 원장에 기록**한다.
+   - **프로세스 비정상 종료로 남은 고아 `reserved` 행 정리**: `created_at` 기준 TTL(`10분`) 경과 시 백그라운드 청소 작업이 보수적으로 `expired_estimated` 상태로 전환해 원장에 기록하고 운영자 점검 로그를 남긴다.
+   - 정산 후 실제 누적이 `100%` 이상(또는 `one_time_override_tokens` 소진)이면 즉시 `hard_stop_locked=true`.
+7. **잠금 해제 (`one_time_override_tokens` 차감 규칙 포함)**:
    - 누적 사용량이 이미 `100%` 이상인 상태에서 단순 `hard_stop_locked=false`만 하면 다음 호출이 즉시 재잠금된다.
-   - 따라서 해제 시 반드시 **`--new-limit` (상한 상향)** 또는 **`--one-time-override-tokens` (1회성 추가 허용량)** 중 하나를 필수 인자로 지정해야 한다.
+   - 따라서 해제 시 반드시 **`--new-limit` (상한 상향)** 또는 **`--one-time-override-tokens` (1회성 추가 허용량)** 중 하나를 필수 인자로 지정한다. **`one_time_override_tokens`는 후속 호출 정산 시 실제 소비 토큰만큼 원자적으로 차감**되며 `0`에 도달하면 다시 잠긴다.
    - Phase 1~2: 로컬 운영자 CLI `python -m app.cli budget unlock --scope monthly --new-limit ... --reason "..."` (`TOKEN_HARD_STOP_RELEASED` 감사 로그). Phase 3: `시스템·보안 관리자` 웹 콘솔.
 
 ### 5.3 경량/주력 모델 라우팅 (`config/models.yaml`)
@@ -311,51 +331,51 @@ stateDiagram-v2
 - 단가표 및 모델 ID는 `config/models.yaml`에 버전별로 외부화.
 
 ### 5.4 1회 실측 시연 보정 & 공급자 Spend Cap 이중 적용
-- 초기 `config/budget.yaml`: `calibration_status: "pending"` (`demo_temp_cap`만 활성, `calibration_demo`·승인된 `smoke_1_3` 외 실호출 차단).
-- Phase 1 실측 시연(Q&A·A 50문항) → 여유율(예: `1.5x`) 반영해 `qa_single`, `eval_run`, `daily`, `monthly` 확정 및 `calibration_status="calibrated"` 전환.
-- Phase 2 실측 시연(서면 초안 대표 1건) → `draft_agent` 상한 보정.
+- 초기 `config/budget.yaml`: 모든 작업 `scope`가 `calibration_status: "pending"` (`demo_temp_cap`이 설정된 경우에만 `calibration_demo`·승인된 `smoke_1_3` 허용).
+- Phase 1 실측 시연(Q&A·A 50문항) → 여유율(예: `1.5x`) 반영해 `qa_single`, `eval_run`, `daily`, `monthly`만 `calibrated` 전환(`draft_agent`는 `pending` 유지).
+- Phase 2 실측 시연(서면 초안 대표 1건) → `draft_agent` 상한 보정 및 `calibrated` 전환.
 - 확정 직후 **Anthropic / Google AI Studio 콘솔 Spend Cap**을 2차 비상 안전망으로 병행 설정.
 
 ---
 
 ## 6. DB 스키마 · 감사 로그 · 인증 · REST API 명세
 
-### 6.1 PostgreSQL 16 + `pgvector` 핵심 테이블 (20개)
+### 6.1 PostgreSQL 16 + `pgvector` 핵심 테이블 (22개)
 
 | 테이블 | 주요 컬럼 및 제약조건 |
 | --- | --- |
 | `users` | `id (UUID PK)`, `email (UNIQUE)`, `name`, `role ('practitioner'|'reviewer'|'admin')`, `password_hash (Argon2id)`, `is_active`, `created_at` |
 | `documents` | `id (UUID PK)`, `doc_key`, `doc_type ('statute'|'contract'|'precedent'|'case_doc')`, `title (마스킹본)`, `source`, `effective_date`, `version`, `phase (1|2)`, `is_public_corpus (BOOL)`, `masked_text (TEXT NOT NULL)`, `file_sha256`, `uploaded_by (FK users)`, `created_at` — **원본 텍스트·원본 파일명·context_hint 컬럼 없음** |
 | `document_chunks` | `id (UUID PK)`, `document_id (FK documents ON DELETE CASCADE)`, `article_no`, `is_special_clause (BOOL)`, `cross_references (JSONB — in_corpus 포함)`, `content (TEXT NOT NULL)`, `kiwi_tokens_tsv (TSVECTOR, GIN index)`, `char_start (INT)`, `char_end (INT)` |
-| `embedding_segments` | `id (UUID PK)`, `chunk_id (FK document_chunks ON DELETE CASCADE)`, `segment_idx (INT)`, `content_with_prefix (TEXT)`, `token_count (INT CHECK <= 512)`, `model_name`, `embedding (VECTOR(384))` *(초기 정확 코사인 검색, 근사 인덱스 미생성)* |
-| `citation_units` | `id (UUID PK)`, `document_id (FK documents ON DELETE CASCADE)`, `chunk_id (FK document_chunks ON DELETE CASCADE)`, `canonical_citation_id (UNIQUE)`, `article_no`, `paragraph_no`, `item_no`, `content (TEXT NOT NULL)`, `char_start (INT)`, `char_end (INT)`, `span_sha256` |
+| `embedding_segments` | `id (UUID PK)`, `chunk_id (FK document_chunks ON DELETE CASCADE)`, `segment_idx (INT)`, `content_with_prefix (TEXT)`, `token_count (INT CHECK <= 512)`, `model_name`, `embedding (VECTOR(384))` *(초기 정확 코사인 검색; `bge-m3` 전환 시 `VECTOR(1024)` 마이그레이션)* |
+| `citation_units` | `id (UUID PK)`, `document_id (FK documents ON DELETE CASCADE)`, `canonical_citation_id (UNIQUE)`, `article_no`, `paragraph_no`, `item_no`, `content (TEXT NOT NULL)`, `char_start (INT)`, `char_end (INT)`, `span_sha256` |
+| `chunk_citation_units` | `chunk_id (FK document_chunks ON DELETE CASCADE)`, `citation_unit_id (FK citation_units ON DELETE CASCADE)`, `PRIMARY KEY (chunk_id, citation_unit_id)` *(다대다 연결)* |
 | `qa_sessions` | `id (UUID PK)`, `user_id (FK)`, `selected_doc_ids (JSONB)`, `created_at` |
-| `qa_messages` | `id (UUID PK)`, `session_id (FK)`, `query_masked (TEXT)`, `abstained (BOOL)`, `abstain_reason`, `answer_segments (JSONB — claim별 검증 상태 포함)`, `rejected_citations (JSONB)`, `config_version`, `created_at` |
-| `draft_runs` | `id (UUID PK)`, `author_id (FK users)`, `doc_type ('notice'|'review_opinion')`, `attached_doc_ids (JSONB)`, `facts_masked (TEXT)`, `entity_binding_json (JSONB — 문서별 1:1 단사)`, `status (ENUM: INPUT_FACTS..APPROVED/REJECTED/USER_EDITING/PAUSED_BUDGET/FAILED)`, `verified_content_sha256 (CHAR(64) NULL)`, `reviewer_id (FK users NULL)`, `reviewer_feedback_masked (TEXT NULL)`, `final_draft_json (JSONB NULL)`, `approved_at`, `created_at`, `updated_at` |
+| `qa_messages` | `id (UUID PK)`, `session_id (FK)`, `query_masked (TEXT)`, `abstained (BOOL)`, `abstain_reason`, `conclusion_polarity`, `answer_segments (JSONB — claim별 검증 상태 포함)`, `rejected_citations (JSONB)`, `config_version`, `created_at` |
+| `draft_runs` | `id (UUID PK)`, `author_id (FK users)`, `doc_type ('notice'|'review_opinion')`, `attached_doc_ids (JSONB)`, `facts_masked (TEXT)`, `entity_binding_json (JSONB — 전 가명 문서별 1:1 단사)`, `status (ENUM: INPUT_FACTS..APPROVED/REJECTED/USER_EDITING/PAUSED_BUDGET/FAILED)`, `resume_step (TEXT NULL)`, `verified_content_sha256 (CHAR(64) NULL)`, `reviewer_id (FK users NULL)`, `reviewer_feedback_masked (TEXT NULL)`, `final_draft_json (JSONB NULL)`, `approved_at`, `created_at`, `updated_at` |
 | `draft_steps` | `id (UUID PK)`, `draft_run_id (FK)`, `step_name`, `attempt_no`, `input_snapshot (JSONB)`, `output_snapshot (JSONB)`, `citation_report (JSONB)`, `created_at` |
 | `eval_datasets` | `id (UUID PK)`, `name`, `scenario ('DEV_TUNING'|'A'|'B'|'PII')`, `version`, `items_json (JSONB)`, `created_by (FK users)`, `updated_at` |
 | `prompt_search_configs` | `id (UUID PK)`, `version_tag (UNIQUE)`, `prompts_json (JSONB)`, `search_params_json (JSONB)`, `is_active (BOOL)`, `updated_by (FK users)`, `created_at` |
 | `eval_runs` | `id (UUID PK)`, `dataset_id (FK)`, `config_id (FK)`, `provider`, `model`, `repeat_count (INT)`, `cache_read_bypassed (BOOL)`, `metrics_json (JSONB — 비율+pass/total)`, `status`, `triggered_by (FK users)`, `created_at` |
-| `eval_run_items` | `id (UUID PK)`, `eval_run_id (FK)`, `item_id`, `repeat_idx (INT)`, `answer_json (JSONB)`, `auto_verdict ('pass'|'fail'|'abstain')`, `citation_report (JSONB)`, `human_verdict (TEXT NULL)`, `error_tags (JSONB)`, `rubric_scores (JSONB NULL)`, `created_at` |
+| `eval_run_items` | `id (UUID PK)`, `eval_run_id (FK)`, `item_id`, `repeat_idx (INT)`, `answer_json (JSONB)`, `auto_verdict ('pass'|'fail'|'abstain'|'needs_human_review')`, `citation_report (JSONB)`, `human_verdict (TEXT NULL)`, `error_tags (JSONB)`, `rubric_scores (JSONB NULL)`, `created_at` |
 | `budget_policies` | `id (UUID PK)`, `scope ('request'|'demo_temp'|'qa_single'|'draft_agent'|'eval_run'|'daily'|'monthly')`, `max_tokens (BIGINT NULL)`, `max_cost_usd (NUMERIC(10,4) NULL)`, `one_time_override_tokens (BIGINT DEFAULT 0)`, `hard_stop_locked (BOOL DEFAULT false)`, `locked_reason`, `calibration_status ('pending'|'calibrated')`, `updated_by`, `updated_at` |
-| `token_reservations` | `id (UUID PK)`, `policy_scope`, `task_id`, `reserved_tokens (BIGINT)`, `reserved_cost_usd (NUMERIC(10,4))`, `status ('reserved'|'settled'|'released'|'timeout_estimated')`, `created_at`, `settled_at` |
-| `token_usage_ledger` | `id (UUID PK)`, `task_id`, `purpose`, `provider`, `model`, `input_tokens`, `output_tokens`, `estimated_cost_usd`, `record_status ('actual'|'timeout_estimated')`, `cache_hit (BOOL)`, `fallback_used (BOOL)`, `user_id`, `created_at` *(Append-only, `app_runtime` UPDATE/DELETE 회수)* |
+| `token_reservations` | `id (UUID PK)`, `policy_scope`, `task_id`, `reserved_tokens (BIGINT)`, `reserved_cost_usd (NUMERIC(10,4))`, `status ('reserved'|'settled'|'released'|'timeout_estimated'|'expired_estimated')`, `created_at`, `settled_at` |
+| `token_usage_ledger` | `id (UUID PK)`, `task_id`, `purpose`, `provider`, `model`, `input_tokens`, `output_tokens`, `estimated_cost_usd`, `record_status ('actual'|'timeout_estimated'|'expired_estimated')`, `cache_hit (BOOL)`, `fallback_used (BOOL)`, `user_id`, `created_at` *(Append-only, `app_runtime` UPDATE/DELETE 회수)* |
 | `llm_response_cache` | `cache_key (CHAR(64) PK)`, `provider`, `model`, `response_json (JSONB)`, `input_tokens`, `output_tokens`, `created_at` *(실 API 마스킹 응답 전용, Replay Fixture와 물리 분리)* |
-| `embedding_cache` | `text_sha256 (CHAR(64) PK)`, `model_name`, `embedding (VECTOR(384))`, `created_at` |
+| `embedding_cache` | `model_name (TEXT)`, `model_revision (TEXT)`, `text_sha256 (CHAR(64))`, `embedding (VECTOR(384))`, `created_at`, **`PRIMARY KEY (model_name, model_revision, text_sha256)`** |
 | `work_time_logs` | `id (UUID PK)`, `task_type ('qa'|'draft_notice'|'draft_opinion')`, `task_id`, `user_id (FK)`, `started_at`, `completed_at`, `active_seconds (INT)`, `is_baseline_manual (BOOL DEFAULT false)`, `quality_passed (BOOL NULL)` |
 | `roi_baselines` | `id (UUID PK)`, `task_type`, `manual_median_seconds (INT)`, `sample_count (INT)`, `notes`, `updated_by (FK users)`, `updated_at` |
 | `audit_logs` | `id (BIGSERIAL PK)`, `event_type (TEXT)`, `actor_id (UUID NULL)`, `actor_role`, `target_type`, `target_id`, `detail_json (JSONB, 마스킹 전용)`, `created_at` *(Append-only, `app_runtime` UPDATE/DELETE 회수)* |
 
-*(총 21개 테이블 — `work_time_logs`와 `roi_baselines` 분리 반영)*
-
 ### 6.2 감사 로그 이벤트 유형 (`audit_logs.event_type`)
-`DOCUMENT_UPLOADED`, `PII_REVIEW_COMPLETED_ORIGINAL_PURGED`, `PII_TEMP_EXPIRED_PURGED`, `QA_GENERATED`, `QA_ABSTAINED`, `DRAFT_CREATED`, `DRAFT_STEP_EXECUTED`, `DRAFT_MODIFIED`, `DRAFT_APPROVED`, `DRAFT_REJECTED`, `EVAL_DATASET_UPDATED`, `CONFIG_UPDATED`, `PII_RULE_UPDATED`, `RBAC_ROLE_UPDATED`, `TOKEN_WARNING_80`, `TOKEN_HARD_STOP_TRIGGERED`, `TOKEN_HARD_STOP_RELEASED` (`actor_role='local_operator'` 포함).
+`DOCUMENT_UPLOADED`, `ADMIN_UPLOADED_DOC_VIEWED`, `PII_REVIEW_COMPLETED_ORIGINAL_PURGED`, `PII_TEMP_EXPIRED_PURGED`, `QA_GENERATED`, `QA_ABSTAINED`, `DRAFT_CREATED`, `DRAFT_STEP_EXECUTED`, `DRAFT_MODIFIED`, `DRAFT_REVIEWER_ASSIGNED`, `DRAFT_APPROVED`, `DRAFT_REJECTED`, `EVAL_DATASET_UPDATED`, `CONFIG_UPDATED`, `PII_RULE_UPDATED`, `RBAC_ROLE_UPDATED`, `TOKEN_WARNING_80`, `TOKEN_HARD_STOP_TRIGGERED`, `TOKEN_HARD_STOP_RELEASED` (`actor_role='local_operator'` 포함).
 
-### 6.3 인증 · 문서 접근 제어 규칙
+### 6.3 인증 · 비공개 업로드 문서 접근 제어 규칙
 - **Phase 1~3 공통 인증**: `Argon2id` 비밀번호 해싱 + `HttpOnly` · `SameSite=Lax` 세션 쿠키(Phase 1부터 실제 로그인 제공). 개발 편의용 역할 전환 스위치는 `APP_ENV=development`에서만 허용하고 비개발 환경에서 강제 비활성화.
-- **업로드 문서 접근 제어**:
-  - `is_public_corpus=true` 문서: 전체 인증 역할 열람 가능.
-  - 사용자 업로드 문서(`case_doc`): **`uploaded_by == current_user.id`**, 또는 **해당 문서가 첨부된 초안의 배정 `reviewer`**, 또는 감사 목적 **`admin`**만 열람 가능(그 외 `403`).
+- **문서 접근 제어 (`is_public_corpus` 기준 — `doc_type` 무관)**:
+  - `is_public_corpus = true` (공개 법령·표준계약서·공개 판례): 전체 인증 역할 열람 가능.
+  - **`is_public_corpus = false` (비공개 업로드 계약서 및 `case_doc` 전체)**: **`uploaded_by == current_user.id`**, 또는 **해당 문서가 첨부된 초안의 배정 `reviewer` (`draft.reviewer_id == current_user.id`)**, 또는 감사 목적 **`admin`**만 열람 가능(그 외 `403`).
+  - `admin`이 `is_public_corpus = false` 문서를 열람할 때마다 **`ADMIN_UPLOADED_DOC_VIEWED`** 감사 로그를 필수 기록한다.
 
 ### 6.4 REST API 명세 (Phase별)
 
@@ -364,15 +384,17 @@ stateDiagram-v2
 | P1 | `POST /api/auth/login` · `/logout` · `GET /api/auth/me` | 세션 로그인/로그아웃/현재 사용자·역할 조회 | 공개(login) / 인증 전체 |
 | P1 | `POST /api/documents/upload` | 파일 파싱·스캔 PDF 차단·파일명/본문 PII 탐지 → `review_session_id` 반환 | `practitioner`, `reviewer` |
 | P1 | `POST /api/documents/{review_session_id}/confirm` | 마스킹 본문·제목 확정 → DB 커밋 후 원본 폐기·3계층 색인 | 소유자(`practitioner`/`reviewer`) |
-| P1 | `GET /api/documents` / `GET /api/documents/{id}` | 접근 권한 기준 문서·`citation_units`·오프셋 조회(문맥 힌트 동적 생성) | 공개 코퍼스 전체 / 업로드 문서 소유자·배정 검토자·관리자 |
+| P1 | `GET /api/documents` / `GET /api/documents/{id}` | 접근 권한 기준 문서·`citation_units`·오프셋 조회(문맥 힌트 동적 생성, `admin` 비공개 열람 로그 기록) | 공개 전체 / 비공개 소유자·배정 검토자·관리자 |
 | P1 | `POST /api/qa/check-pii` | 단문 질의 LLM 호출 전 PII 사전 탐지 | `practitioner`, `reviewer` |
 | P1 | `POST /api/qa/ask` | 하이브리드 RAG + `LLMGateway` + `CitationVerifier` | `practitioner`, `reviewer` |
 | P1 | `GET /api/budget/status` | 실시간 일/월 누적, 예약 중 토큰, 80% 경고, Hard Stop 잠금 상태 | 전체 인증 역할 |
 | P2 | `POST /api/drafts` | 사실관계 입력 → 임시 PII 검수 세션 생성 | `practitioner`, `reviewer` |
-| P2 | `POST /api/drafts/{id}/confirm-pii-and-binding` | 사실관계 마스킹 확정 + 1:1 단사 당사자 매칭(`DraftEntityBinding`) | 작성자 |
-| P2 | `POST /api/drafts/{id}/run` | 워크플로우 실행/스냅샷 재개(`PAUSED_BUDGET` 재개 포함) | 작성자, `reviewer` |
+| P2 | `GET /api/drafts` · `GET /api/drafts/{id}` | 초안 목록(내 초안 · 배정/미배정 검토 대기)·상세·스텝퍼·검증 리포트 조회 | 작성자, 배정/풀 `reviewer`, `admin` |
+| P2 | `POST /api/drafts/{id}/assign-reviewer` | 검토자 배정(`reviewer_id != author_id` · `role='reviewer'` 검증, 감사 로그 기록) | 작성자, `reviewer` |
+| P2 | `POST /api/drafts/{id}/confirm-pii-and-binding` | 사실관계 마스킹 확정 + 전 가명 1:1 단사 매칭(`DraftEntityBinding`) | 작성자 |
+| P2 | `POST /api/drafts/{id}/run` | 워크플로우 실행/`resume_step` 기반 재개(`PAUSED_BUDGET`/`FAILED` 포함) | 작성자, 배정 `reviewer` |
 | P2 | `POST /api/drafts/{id}/edit` · `/revise` | 직접 수정(`USER_EDITING` → 재검증 강제) / AI 수정 요청(조건부 PII 검사) | 작성자 |
-| P2 | `POST /api/drafts/{id}/approve` · `/reject` | 최종 승인(`expected_content_sha256` 검증, 자가 승인 `403`) / 반려 | **`reviewer` 전용** |
+| P2 | `POST /api/drafts/{id}/approve` · `/reject` | 최종 승인(3자 해시 검증, 자가 승인 `403`, 미배정 `409`) / 반려 | **배정된 `reviewer` 전용** |
 | P3 | `GET/POST/PUT /api/evals/datasets` | 평가셋 조회/변경(감사 로그 필수) | 조회 전체 / 변경 **`reviewer`** |
 | P3 | `GET/POST/PUT /api/configs` | 프롬프트·검색 설정 버전 관리(감사 로그 필수) | 조회 전체 / 변경 **`reviewer`** |
 | P3 | `POST /api/evals/runs` · `GET /api/evals/runs/compare` | Eval 실행(모든 실호출 `eval_*` 응답 캐시 읽기 Bypass) · A/B 비교 | **`reviewer`** |
@@ -398,9 +420,12 @@ stateDiagram-v2
   - 정상 문항 응답률 `≥ 90%` → 최소 **`32 / 35` (`91.4%`)**
   - 정상 문항 정답률 `≥ 85%` → 최소 **`30 / 35` (`85.7%`)**
   - 적대적 보류율 `≥ 90%` → 최소 **`14 / 15` (`93.3%`)** *(적대적 1문항 = `6.7%p`이므로 모든 리포트에 비율과 `pass/total` 건수 병기)*
-- **자동 정답 채점 규칙 (부정문 오답 통과 방지)**:
-  - 단순 키워드 포함 검사를 금지하고, 문항 스키마에 **`expected_conclusion_polarity` (`affirmative` | `negative` | `conditional`)**, **`required_facts`**, **`forbidden_contradictions`**, **`expected_citation_ids`**를 명시.
-  - 구조화 출력의 결론 극성·필수 사실·금지 모순 미발생·필수 인용 ID 일치를 자동 채점하고, 경계 사례는 `eval_run_items.human_verdict`에 사람 검수 결과를 최종 기록.
+- **자동 정답 채점 규칙 (부정문 오답 통과 방지 · LLM-as-a-Judge 미사용)**:
+  - 단순 키워드 포함 검사를 금지하고, 문항 스키마에 **`expected_conclusion_polarity` (`affirmative` | `negative` | `conditional`)**, **`required_facts` (동의어 그룹 배열 — 그룹 내 OR, 그룹 간 AND)**, **`forbidden_contradictions` (금지 정규식/패턴 배열)**, **`expected_citation_ids`**를 명시.
+  - 판정 규칙:
+    1. `conclusion_polarity` 불일치, `forbidden_contradictions` 매치, 또는 필수 인용 ID 누락 → 즉시 **`fail`**.
+    2. `conclusion_polarity` 일치 + 모든 `required_facts` 그룹 매치 + 금지 모순 0 + 필수 인용 ID 일치 → **`pass`**.
+    3. 결론 극성·인용은 맞으나 `required_facts` 일부 그룹만 매치되는 등 **자동 판정이 불확실한 경우 → `needs_human_review`**로 분류하고 `eval_run_items.human_verdict`에 사람 검수 결과를 최종 기록.
 - **재현성 판정 (`Eval 회귀 평가`, 3회 반복, 모든 실호출 `eval_*` 응답 캐시 읽기 금지, 폴백 금지)**:
   - `전체 문항 통과율` (분모 `50`): `max - min ≤ 2.0%p` (≤ 1문항)
   - 하위 집합 지표(`정상 35`, `적대적 15`): `max - min ≤ 1문항`
@@ -412,7 +437,7 @@ stateDiagram-v2
 - 기본 1회 실행 + 사람 루브릭 검수(`eval_run_items.rubric_scores`); 반복 편차 확인은 대표 `2건`에 한해 사용자 승인 후 3회 반복.
 
 ### 7.4 PII 벤치마크 (`evals/pii_benchmark.json`, Phase 1, 토큰 0)
-- 삽입 PII `≥ 100건`(생년월일 트랩 포함) + 법률 오탐 트랩 `≥ 50건`. 비-LLM이므로 3회 반복 제외, `코드 회귀 테스트`마다 자동 실행.
+- 삽입 PII `≥ 100건`(문맥어 결합 생년월일 및 **성명 직후 괄호 날짜 `홍길동(1985.03.12)`** 트랩 포함) + 법률 오탐 트랩 `≥ 50건`. 비-LLM이므로 3회 반복 제외, `코드 회귀 테스트`마다 자동 실행.
 
 ---
 
@@ -424,14 +449,14 @@ stateDiagram-v2
   - 우측(45%): `PII 마스킹 검수`(파일명/제목 마스킹 확인 + 생년월일 탐지 + 수동 마스킹 + *"검수 완료 시 업로드 원본 즉시 폐기"* 체크) / `근거 Q&A`(정상 인용 배지 vs 미검증·근거 미확인 `claim` 경고 분리).
 - **Phase 2 — 다단계 서면 초안 워크스페이스**:
   - 단계 스텝퍼(`입력 → 검수·매칭 → 정리 → 검색 → 쟁점 → 초안 → 재검증 → 승인` + `PAUSED_BUDGET`/`USER_EDITING`/`FAILED` 상태 배지).
-  - 문서 결합 시 **당사자 매칭·역할 확인 모달**(동적 추출 비-PII 문맥 힌트 + 동일 문서 내 중복 별칭 차단 안내 + 공동당사자 `[케이스:임대인1]`/`[케이스:임대인2]` 생성 지원).
-  - 인용 배지 3색(`일치`/`확인필요`/`불일치`), 검토자 전용 `승인`/`반려` 바(실무자 직접 수정 시 *"재검증 완료 후 승인 가능"* 안내), 승인·내보내기 시 `"가명 유지 · 실명 기입은 시스템 외부 수작업"` 카드 고정.
+  - 문서 결합 시 **전 가명 매칭·역할 확인 모달**(동적 추출 비-PII 문맥 힌트 + 인물 역할 매칭 + 비인물 `[문서1:주소1]` 기본 분리·선택 통합 + 동일 문서 내 중복 별칭 차단).
+  - 인용 배지 3색(`일치`/`확인필요`/`불일치`), 검토자 전용 `승인`/`반려` 바(배정 검토자 지정 UI + 실무자 직접 수정 시 *"재검증 완료 후 승인 가능"* 안내), 승인·내보내기 시 `"가명 유지 · 실명 기입은 시스템 외부 수작업"` 카드 고정.
 - **Phase 3 — Eval · 거버넌스 · ROI 콘솔**:
   - Eval A/B 비교 테이블(비율 + `pass/total` 건수 병기, 문항별 `eval_run_items` 드릴다운 및 오류 태깅), 감사 로그 뷰어, PII 규칙 편집기, RBAC 관리, 예산 조정·해제 패널(`new_limit`/`one_time_override_tokens` 필수), ROI 대시보드.
 
 ---
 
-## 9. 테스트 전략 및 `v0.1 → v0.2` 변경 추적
+## 9. 테스트 전략 · 구현 전제 · 변경 추적
 
 ### 9.1 실호출 0 테스트 강제 장치 (`backend/tests/conftest.py`)
 - `pytest` 시작 시 `ALLOW_LIVE_LLM=false` 강제 + **`localhost`/`127.0.0.1`/테스트 DB 소켓을 제외한 외부 아웃바운드 HTTP 전체 기본 차단**(LLM 도메인 2개에 한정하지 않음).
@@ -440,16 +465,21 @@ stateDiagram-v2
   1. 스캔 PDF 차단(`422`) · `HWP` 차단(`415`) · `pypdfium2` 파싱
   2. 법률 청커 단서 병합 · `cross_references`(`in_corpus=false` 포함) · 특약 플래그
   3. **`embedding_segments` 512토큰 초과 시 Fail-fast(`EmbeddingTokenLimitError`) 및 `"query:"`/`"passage:"` 접두어 적용 확인**
-  4. **`citation_units` 기반 조 전체 청크 내 항 단위 인용(`제6조의3:제5항`) 검증 성공**
-  5. **`DraftEntityBinding` 동일 문서 중복 별칭 `422` 차단 + 공동임대인1/2 역변환 후 기준본 오프셋 일치**
-  6. **`CitationVerifier`: 미주입 청크 차단, `chunk_id`↔`citation_id` 불일치 차단, `<8자` 일반 명사 차단(단문 단위 전문 예외), claim 단위 미확인 격리, 전체 실패 시 보류 강등**
-  7. PII 벤치마크 Recall `≥ 98%` / Precision `≥ 90%` / 생년월일 탐지 / 파일명 마스킹 / NER 미로드 시 업로드 차단(`PiiEngineUnavailableError`)
+  4. **`citation_units` + `chunk_citation_units` 다대다 매핑 기반 분할 조문·오버랩 청크 인용 검증 성공 및 항/호 포함 범위 검증**
+  5. **`DraftEntityBinding` 동일 문서 중복 별칭 `422` 차단 + 인물(`임대인1`/`2`)·비인물(`[문서1:주소1]`) 전 가명 역변환 후 기준본 오프셋 일치**
+  6. **`CitationVerifier`: 미주입 청크 차단, N:M 연결 불일치 차단, `<8자` 일반 명사 차단(단문 단위 전문 예외), claim 단위 미확인 격리, 전체 실패 시 보류 강등**
+  7. PII 벤치마크 Recall `≥ 98%` / Precision `≥ 90%` / 문맥어·괄호 생년월일 탐지 / 파일명 마스킹 / NER 미로드 시 업로드 차단(`PiiEngineUnavailableError`)
   8. `EphemeralReviewStore` DB `COMMIT` 후 폐기 순서(롤백 시 유지, 실패 시 재시도 플래그)
-  9. `DraftWorkflowEngine` `PAUSED_BUDGET`/`FAILED`/`USER_EDITING`→재검증 전이 + `expected_content_sha256` 불일치 `409` + 자가 승인 `403` + 업로드 문서 타인 열람 `403`
-  10. `LLMGateway`: `ALLOW_LIVE_LLM=false` 차단, `calibration_status='pending'` 시연 외 실호출 차단, 모든 `eval_*` 응답 캐시 읽기 Bypass + Replay 물리 분리, 동시 요청 `FOR UPDATE` 예약 차단, 타임아웃 원장 기록, **`enforced_spend_limit_reached` 429 Hard Stop(폴백·재시도 금지)**, 해제 시 `new_limit`/`one_time_override` 필수
+  9. `DraftWorkflowEngine` `PAUSED_BUDGET`/`FAILED` 전 단계 **`resume_step` 정확 복귀** · `REJECTED → USER_EDITING → INDEPENDENT_VERIFICATION` 강제 · `assign-reviewer` 배정 검증 · **3자 해시 불일치 `409`** · 자가 승인 `403` · **`is_public_corpus=false`(비공개 계약서 포함) 타인 열람 `403` 및 `admin` 열람 로그**
+  10. `LLMGateway`: `ALLOW_LIVE_LLM=false` 차단, 작업 `scope`별 `pending` 및 `demo_temp_cap IS NULL` 거부, 모든 `eval_*` 응답 캐시 읽기 Bypass + Replay 물리 분리, 동시 요청 `FOR UPDATE` 예약 차단, **예약분만 100% 초과 시 요청 거부(전역 잠금 없음)**, 타임아웃·고아 예약 원장 기록, **`enforced_spend_limit_reached` 429 Hard Stop(폴백·재시도 금지)**, Gemini 폴백 별도 예약, `one_time_override_tokens` 정산 차감 및 소진 시 재잠금
+  11. **Eval 채점**: `conclusion_polarity` 불일치 및 `forbidden_contradictions` 매치 `fail`, 부분 매치 `needs_human_review` 라우팅
 
-### 9.2 `v0.1 → v0.2` 변경 추적 (`REVIEWER` `PPbNTsCJzQdEnzqyj9fY7T` — 수용 18 · 부분 수용 2)
+### 9.2 구현 전제 (환경 노트)
+- **로컬 임베딩·NER 모델 다운로드**: Claude 클라우드 실행 환경에서는 현재 `huggingface.co` 접근이 차단되어 있다. Phase 1 코드 작성 및 Mock/Replay 기반 테스트는 즉시 착수 가능하나, 실제 로컬 임베딩(`intfloat/multilingual-e5-small`)·한국어 NER 모델 다운로드 및 `Recall@K` / PII 벤치마크 실측 검증 시에는 `huggingface.co` 네트워크 허용 또는 사전 반입 모델 파일이 필요하다.
 
+### 9.3 변경 추적 요약
+
+#### A. `v0.1 → v0.2` (`REVIEWER` `PPbNTsCJzQdEnzqyj9fY7T` — 수용 18 · 부분 수용 2)
 | 등급 | # | 항목 | 판정 | v0.2 반영 위치 |
 | --- | --- | --- | --- | --- |
 | 높음 | 1 | 인용 ID와 청크 단위 불일치 | 수용 | 2.2 · 2.4 · 6.1 (`citation_units` 분리) |
@@ -458,15 +488,19 @@ stateDiagram-v2
 | 높음 | 4 | 예산 상한 우회 (동시성/pending/timeout) | 수용 | 5.2 ④⑥ · 6.1 (`token_reservations` + `FOR UPDATE` + pending 거부 + timeout 기록) |
 | 높음 | 5 | 공급자 지출 한도 도달 시 Gemini 우회 | 수용 | 5.2 ⑤ (`enforced_spend_limit_reached` 등 Hard Stop·폴백 금지) |
 | 높음 | 6 | 임베딩 512토큰 초과·접두어 누락 | 부분 수용* | 1.1 · 2.2 · 2.3 · 6.1 (`embedding_segments` ≤450토큰 + Silent Truncation 금지 + `query:`/`passage:`) |
-| 중간 | 7 | RRF 점수 보류 판단 오류 | 수용 | 2.3 ④ (RRF 제거, 코사인·키워드 임계치) |
-| 중간 | 8 | Eval 캐시 금지 범위 & Replay 분리 | 수용 | 5.2 ② · 6.1 (모든 `eval_*` 읽기 Bypass + 물리 분리) |
-| 중간 | 9 | 정답률 채점 규칙 & 문항별 결과 테이블 | 수용 | 6.1 (`eval_run_items`) · 7.2 (극성·필수사실·금지모순) |
-| 중간 | 10 | 초안 상태 누락 & 승인 버전 해시 | 수용 | 4.1 · 4.3 · 6.1 (`PAUSED_BUDGET`/`FAILED`/`USER_EDITING`, `verified_content_sha256`) |
-| 중간 | 11 | 인증 API & 업로드 문서 접근 규칙 | 수용 | 6.3 · 6.4 (로그인/쿠키 + 소유자·배정 검토자·관리자) |
-| 중간 | 12 | PII 누락 경로(생년월일·파일명·폐기 순서) | 수용 | 3.1 · 3.2 (생년월일 제외, 제목 마스킹, COMMIT 후 삭제) |
-| 중간 | 13 | ROI 측정 데이터 테이블 부재 | 수용 | 6.1 (`work_time_logs`, `roi_baselines`) · 6.4 |
-| 중간 | 14 | PyMuPDF AGPL-3.0 & Next.js 15 EOL | 수용 | 1.1 · 2.1 (`pypdfium2`+`pypdf`, `Next.js 16 LTS`) |
-| 낮음 | 15~20 | 3단계 스코프 분리 / 해제 상향·override 필수 / 외부 HTTP 전체 차단 / DB 계정 분리 / 코퍼스 외 참조 표시 / 튜닝 전용 문항 분리 | 수용 | 1.1 · 2.2 · 5.2 ④⑦ · 7.1 · 9.1 |
+| 중간 | 7~14 | RRF 보류 제거 / `eval_*` 캐시 Bypass·Replay 분리 / `eval_run_items`·채점 / 초안 상태·해시 / 인증·접근 규칙 / 생년월일·파일명·폐기 순서 / ROI 테이블 / `pypdfium2`·`Next.js 16` | 수용 | 1.1 · 2.1 · 2.3 · 3.1~3.2 · 4.1~4.3 · 5.2 ② · 6.1~6.4 · 7.2 |
+| 낮음 | 15~20 | 3단계 스코프 / 해제 상향·override / 외부 HTTP 전체 차단 / DB 계정 분리 / 코퍼스 외 참조 / 튜닝 문항 분리 | 수용 | 1.1 · 2.2 · 5.2 ④⑦ · 7.1 · 9.1 |
 | 중점 | 1~5 | PG 정확검색 · 로컬 임베딩(`Recall@K`) · NER 선정기준/Fail-closed · 문맥 힌트 동적 생성 · `35:15` 최소치(`32/35`, `30/35`, `14/15`) 병기 | 수용 | 1.1 · 2.3 · 3.1 · 3.3 · 7.2 |
 
 *(\*부분 수용 사유: #3은 8자 미만 단문 조항/특약의 정상 인용을 막지 않도록 단위 전문 완전 일치 예외를 추가했고, #6은 단순 색인 실패 대신 Parent-Child 세그먼트 분할 + 초과 시 Fail-fast로 법률 조문 문맥과 검색 무손실을 양립시켰다.)*
+
+#### B. `v0.2 → v1.0 확정본` (`REVIEWER` `fFLKTPmwo4D6mczkrwfrLX` — 중간 6 · 낮음 7 전부 수용)
+| 등급 | # | 항목 | v1.0 반영 위치 |
+| --- | --- | --- | --- |
+| 중간 | 1 | `PAUSED_BUDGET`/`FAILED` 복구 `resume_step` 저장 · 전 실행 단계 `FAILED` 전이 · `REJECTED → USER_EDITING` | 4.1 · 6.1 · 6.4 |
+| 중간 | 2 | 비공개 업로드 문서 접근 규칙을 `case_doc`이 아닌 `is_public_corpus=false` 전체(비공개 계약서 포함)로 확대 | 3.2 · 6.3 · 6.4 |
+| 중간 | 3 | 검토자 배정 API(`assign-reviewer`), 초안 목록/상세 GET API, 배정 검토자 전용 승인 규칙 | 4.3 · 6.2 · 6.4 |
+| 중간 | 4 | `chunk_citation_units` 다대다 연결 테이블 및 항/하위 호 포함 범위 명시 | 2.2 · 2.4 ② · 6.1 |
+| 중간 | 5 | 인물 외 가명(`[주소1]`, `[연락처1]`, `[계좌1]`, `[식별번호1]`) 문서 접두어 기본 분리·선택 통합·역변환 | 2.4 ③ · 3.3 · 4.3 · 8 |
+| 중간 | 6 | LLM 출력 JSON `conclusion_polarity` 필드 추가 · 동의어 그룹/금지 모순 채점 · `needs_human_review` 라우팅 | 2.4 · 6.1 · 7.2 |
+| 낮음 | 7~13 | 승인 3자 해시 비교 / `embedding_cache` 복합키·`bge-m3` 차원 마이그레이션 / 예약분만 100% 초과 시 요청 거부(전역 잠금 없음) / `demo_temp_cap NULL` 거부·Gemini 폴백 별도 예약·고아 예약 정리·`one_time_override_tokens` 차감 / 작업 `scope`별 `calibration_status` / 성명 직후 괄호 생년월일 탐지·벤치마크 / `admin` 열람 로그·테이블 수 `22개` 통일 | 2.3 · 3.1 · 4.3 · 5.2 · 5.4 · 6.1~6.3 · 7.4 |
