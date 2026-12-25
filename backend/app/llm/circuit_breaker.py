@@ -67,6 +67,7 @@ class Policy:
     locked: bool
     locked_reason: str | None
     calibrated: bool
+    window_started_at: datetime | None = None
 
     @property
     def has_cap(self) -> bool:
@@ -87,10 +88,17 @@ class Policy:
             return True
         if self.override <= 0:
             return False
-        room = 0
-        if self.max_tokens is not None and self.ratio(actual) < 1:
-            room = max(0, self.max_tokens - actual.tokens)
-        return pending.tokens <= self.override + room
+        return self.over_limit_tokens(actual, pending) <= self.override
+
+    def over_limit_tokens(self, before: Usage, added: Usage) -> int:
+        """added 중 상한을 넘긴 몫. 비용 상한은 토큰으로 나눌 수 없어 전량으로 본다.
+
+        예약 판정(fits)과 정산 차감이 같은 계산을 쓰게 해 둘이 어긋나지 않게 한다.
+        """
+        cost_hit = self.max_cost_usd is not None and (before + added).cost >= self.max_cost_usd
+        if self.max_tokens is None or cost_hit or self.ratio(before) >= 1:
+            return added.tokens
+        return max(0, before.tokens + added.tokens - self.max_tokens)
 
 
 @dataclass(frozen=True)
@@ -216,12 +224,13 @@ class BudgetCircuitBreaker:
                     "locked_reason": policy.locked_reason,
                 }
                 if policy.scope in (*PERIOD_SCOPES, "demo_temp"):
-                    actual = await self._actual(conn, policy.scope, None)
+                    actual = await self._actual(conn, policy)
                     reserved = await self._reserved(conn, policy.scope, None)
                     item |= {
                         "consumed_tokens": actual.tokens,
                         "consumed_cost_usd": actual.cost,
                         "reserved_tokens": reserved.tokens,
+                        "reserved_cost_usd": reserved.cost,
                         "ratio": policy.ratio(actual),
                         "warning_80": policy.ratio(actual) >= WARNING_RATIO,
                     }
@@ -263,8 +272,8 @@ class BudgetCircuitBreaker:
                     raise ValueError("해제 시 상한을 낮출 수 없습니다")
             policy.max_tokens = new_limit_tokens or policy.max_tokens
             policy.max_cost_usd = new_limit_cost_usd or policy.max_cost_usd
-            policy.override = one_time_override_tokens or policy.override
-            actual = await self._actual(conn, scope, None)
+            policy.override = one_time_override_tokens or 0
+            actual = await self._actual(conn, policy)
             if policy.ratio(actual) >= 1 and policy.override <= 0:
                 raise ValueError("누적 사용량이 새 상한 이상이라 즉시 다시 잠깁니다")
             await conn.execute(
@@ -274,6 +283,7 @@ class BudgetCircuitBreaker:
                     max_tokens=policy.max_tokens,
                     max_cost_usd=policy.max_cost_usd,
                     one_time_override_tokens=policy.override,
+                    override_granted_at=self._clock() if policy.override else None,
                     hard_stop_locked=False,
                     locked_reason=None,
                     updated_by="local_operator",
@@ -301,29 +311,47 @@ class BudgetCircuitBreaker:
         scope: str,
         *,
         reason: str,
-        max_tokens: int | None,
-        max_cost_usd: Decimal | None,
-        calibrated: bool,
+        max_tokens: int | None = None,
+        max_cost_usd: Decimal | None = None,
+        clear_tokens: bool = False,
+        clear_cost: bool = False,
+        calibrated: bool | None = None,
+        new_window: bool = False,
     ) -> None:
-        """시연 임시 상한 설정 또는 실측 후 상한 확정. 잠금은 풀지 않는다(unlock 전용)."""
+        """시연 임시 상한 설정 또는 실측 후 상한 확정.
+
+        지정하지 않은 값은 유지한다. 잠금은 풀지 않으며(unlock 전용), 남은 1회성 허용량은
+        새 상한에 얹히지 않도록 없앤다. new_window 는 시연 누적을 지금부터 다시 센다.
+        """
         if scope not in ALL_SCOPES:
             raise ValueError(f"알 수 없는 scope: {scope}")
         if not reason.strip():
             raise ValueError("변경 사유가 필요합니다")
-        if max_tokens is None and max_cost_usd is None:
-            raise ValueError("토큰 또는 비용 상한 중 하나는 필요합니다")
         if any(v is not None and v <= 0 for v in (max_tokens, max_cost_usd)):
             raise ValueError("상한은 0 보다 커야 합니다")
-        status = "calibrated" if calibrated else "pending"
+        if (clear_tokens and max_tokens is not None) or (clear_cost and max_cost_usd is not None):
+            raise ValueError("같은 상한을 설정하면서 동시에 지울 수 없습니다")
+        if new_window and scope != "demo_temp":
+            raise ValueError("누적 구간을 새로 시작할 수 있는 scope 는 demo_temp 뿐입니다")
         async with self._engine.begin() as conn:
             before = (await self._lock_policies(conn))[scope]
+            tokens = None if clear_tokens else max_tokens or before.max_tokens
+            cost = None if clear_cost else max_cost_usd or before.max_cost_usd
+            if tokens is None and cost is None:
+                raise ValueError("토큰 또는 비용 상한 중 하나는 필요합니다")
+            is_calibrated = before.calibrated if calibrated is None else calibrated
+            status = "calibrated" if is_calibrated else "pending"
+            window = self._clock() if new_window else before.window_started_at
             await conn.execute(
                 update(BudgetPolicy)
                 .where(BudgetPolicy.scope == scope)
                 .values(
-                    max_tokens=max_tokens,
-                    max_cost_usd=max_cost_usd,
+                    max_tokens=tokens,
+                    max_cost_usd=cost,
                     calibration_status=status,
+                    one_time_override_tokens=0,
+                    override_granted_at=None,
+                    window_started_at=window,
                     updated_by="local_operator",
                     updated_at=self._clock(),
                 )
@@ -339,12 +367,60 @@ class BudgetCircuitBreaker:
                     "before": {
                         "max_tokens": before.max_tokens,
                         "max_cost_usd": str(before.max_cost_usd),
+                        "calibrated": before.calibrated,
+                        "one_time_override_tokens": before.override,
                     },
-                    "max_tokens": max_tokens,
-                    "max_cost_usd": str(max_cost_usd),
+                    "max_tokens": tokens,
+                    "max_cost_usd": str(cost),
                     "calibration_status": status,
+                    "new_window": new_window,
                 },
             )
+
+    async def calibration_report(self) -> list[dict[str, Any]]:
+        """현재 시연 구간의 작업별 실측치와 예약치.
+
+        예약은 입력을 UTF-8 바이트로 잡아 한국어에서 실측보다 크다. 실측 x 여유율만으로
+        상한을 정하면 정상 요청이 예약 단계에서 거부되므로 필요한 하한을 함께 보여 준다.
+        """
+        async with self._engine.connect() as conn:
+            row = (
+                (
+                    await conn.execute(
+                        select(BudgetPolicy.__table__).where(BudgetPolicy.scope == "demo_temp")
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            start = row["window_started_at"]
+            reserved = (
+                TokenReservation.reserved_input_tokens + TokenReservation.reserved_output_tokens
+            )
+            used = TokenUsageLedger.input_tokens + TokenUsageLedger.output_tokens
+            query = (
+                select(
+                    TokenReservation.policy_scope.label("scope"),
+                    TokenReservation.task_id,
+                    func.count().label("calls"),
+                    func.max(used).label("max_call_actual"),
+                    func.sum(used).label("task_actual"),
+                    func.max(reserved).label("max_call_reserved"),
+                )
+                .join(TokenUsageLedger, TokenUsageLedger.reservation_id == TokenReservation.id)
+                .where(TokenReservation.purpose.in_(_DEMO_VALUES))
+                .group_by(TokenReservation.policy_scope, TokenReservation.task_id)
+                .order_by(TokenReservation.policy_scope, TokenReservation.task_id)
+            )
+            if start is not None:
+                query = query.where(TokenUsageLedger.created_at >= start)
+            report = [dict(r) for r in (await conn.execute(query)).mappings()]
+        for item in report:
+            item["task_actual"] = int(item["task_actual"])
+            # 상한과 같아도 거부되므로 +1. 작업은 누적 실측 위에 마지막 예약이 얹힌다.
+            item["min_request_limit"] = item["max_call_reserved"] + 1
+            item["min_task_limit"] = item["task_actual"] + item["max_call_reserved"] + 1
+        return report
 
     # ── 예약 판정 ────────────────────────────────────────────────────────────
 
@@ -375,7 +451,7 @@ class BudgetCircuitBreaker:
         for policy in gates:
             if policy.locked:
                 return BudgetHardStopError(await report(policy, policy.locked_reason or "locked"))
-            actual = await self._actual(conn, policy.scope, None)
+            actual = await self._actual(conn, policy)
             if policy.ratio(actual) >= 1 and policy.override <= 0:
                 stop = await report(policy, "limit_reached")
                 await self._lock_policy(conn, policy, stop)
@@ -389,13 +465,13 @@ class BudgetCircuitBreaker:
             return RequestBudgetExceededError(await report(request_policy, "request_limit"))
 
         task_policy = policies[req.task_scope.value]
-        task_actual = await self._actual(conn, task_policy.scope, req.task_id)
+        task_actual = await self._actual(conn, task_policy, req.task_id)
         task_reserved = await self._reserved(conn, task_policy.scope, req.task_id)
         if not task_policy.fits(task_actual, task_reserved + need):
             return TaskBudgetExceededError(await report(task_policy, "task_limit"))
 
         for policy in gates:
-            actual = await self._actual(conn, policy.scope, None)
+            actual = await self._actual(conn, policy)
             reserved = await self._reserved(conn, policy.scope, None)
             if not policy.fits(actual, reserved + need):
                 return BudgetInsufficientForRequestError(
@@ -523,7 +599,7 @@ class BudgetCircuitBreaker:
         """원장 INSERT + override 차감 + 80% 경고 + 100% 잠금."""
         added = Usage(input_tokens + output_tokens, cost)
         scopes = [*PERIOD_SCOPES, *(["demo_temp"] if row["purpose"] in _DEMO_VALUES else [])]
-        before = {s: await self._actual(conn, s, None) for s in scopes}
+        before = {s: await self._actual(conn, policies[s]) for s in scopes}
         await conn.execute(
             insert(TokenUsageLedger).values(
                 reservation_id=row["id"],
@@ -556,7 +632,7 @@ class BudgetCircuitBreaker:
             if new_ratio < 1:
                 continue
             if policy.override > 0:
-                over = self._over_limit_tokens(policy, before[scope], added)
+                over = policy.over_limit_tokens(before[scope], added)
                 policy.override = max(0, policy.override - over)
                 await conn.execute(
                     update(BudgetPolicy)
@@ -569,26 +645,29 @@ class BudgetCircuitBreaker:
                 )
                 await self._lock_policy(conn, policy, report)
 
-    @staticmethod
-    def _over_limit_tokens(policy: Policy, before: Usage, added: Usage) -> int:
-        """이번 사용량 중 상한을 넘긴 몫. 비용 상한은 토큰으로 나눌 수 없어 전량을 차감한다."""
-        cost_hit = policy.max_cost_usd is not None and (before + added).cost >= policy.max_cost_usd
-        if policy.max_tokens is None or cost_hit or policy.ratio(before) >= 1:
-            return added.tokens
-        return max(0, before.tokens + added.tokens - policy.max_tokens)
-
     # ── 조회·잠금 도우미 ─────────────────────────────────────────────────────
 
-    @staticmethod
-    def _to_policy(row: Any) -> Policy:
+    def _effective_override(self, row: Any) -> int:
+        """지난 기간·지난 시연 구간에 부여한 허용량은 0 으로 본다."""
+        granted_at = row["override_granted_at"]
+        if granted_at is None:
+            return 0
+        if row["scope"] in PERIOD_SCOPES:
+            start = self._period_start(row["scope"])
+        else:
+            start = row["window_started_at"]
+        return 0 if start is not None and granted_at < start else row["one_time_override_tokens"]
+
+    def _to_policy(self, row: Any) -> Policy:
         return Policy(
             scope=row["scope"],
             max_tokens=row["max_tokens"],
             max_cost_usd=row["max_cost_usd"],
-            override=row["one_time_override_tokens"],
+            override=self._effective_override(row),
             locked=row["hard_stop_locked"],
             locked_reason=row["locked_reason"],
             calibrated=row["calibration_status"] == "calibrated",
+            window_started_at=row["window_started_at"],
         )
 
     async def _lock_policies(self, conn: AsyncConnection) -> dict[str, Policy]:
@@ -629,13 +708,17 @@ class BudgetCircuitBreaker:
         start = local.replace(hour=0, minute=0, second=0, microsecond=0)
         return start.replace(day=1) if scope == "monthly" else start
 
-    async def _actual(self, conn: AsyncConnection, scope: str, task_id: str | None) -> Usage:
+    async def _actual(
+        self, conn: AsyncConnection, policy: Policy, task_id: str | None = None
+    ) -> Usage:
         """정산된 누적(추정 기록 포함). task_id 가 있으면 작업 단위."""
         where: ColumnElement[bool]
-        if scope in PERIOD_SCOPES:
-            where = TokenUsageLedger.created_at >= self._period_start(scope)
-        elif scope == "demo_temp":
+        if policy.scope in PERIOD_SCOPES:
+            where = TokenUsageLedger.created_at >= self._period_start(policy.scope)
+        elif policy.scope == "demo_temp":
             where = TokenUsageLedger.purpose.in_(_DEMO_VALUES)
+            if policy.window_started_at is not None:
+                where &= TokenUsageLedger.created_at >= policy.window_started_at
         else:
             where = TokenUsageLedger.task_id == task_id
         tokens = func.sum(TokenUsageLedger.input_tokens + TokenUsageLedger.output_tokens)
@@ -693,7 +776,7 @@ class BudgetCircuitBreaker:
         if policy.scope == "request":
             actual = reserved = Usage(0, Decimal(0))
         else:
-            actual = await self._actual(conn, policy.scope, task_id)
+            actual = await self._actual(conn, policy, task_id)
             reserved = await self._reserved(conn, policy.scope, task_id)
         return BudgetReport(
             exceeded_scope=policy.scope,

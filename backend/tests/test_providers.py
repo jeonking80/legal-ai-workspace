@@ -117,6 +117,7 @@ async def test_claude_request_and_usage(api: FakeApi) -> None:
         (402, claude_error("billing_error"), "hard_stop"),
         (429, claude_error("rate_limit_error"), "transient"),
         (500, claude_error("api_error"), "transient"),
+        (500, claude_error("timeout_error"), "transient"),
         (502, claude_error("api_error"), "transient"),
         (503, claude_error("api_error"), "transient"),
         (504, claude_error("timeout_error"), "transient"),
@@ -132,7 +133,7 @@ async def test_claude_errors(api: FakeApi, status: int, body: Any, expected: str
     with pytest.raises(ProviderError) as err:
         await ClaudeProvider("k", api.url).generate(request(), CLAUDE, 5)
     assert classify(err.value) == ErrorClass(expected)
-    assert err.value.maybe_billed is (status == 504)
+    assert err.value.maybe_billed is (body["error"]["type"] == "timeout_error")
     assert len(api.requests) == 1, "SDK 자체 재시도가 꺼져 있어야 한다"
 
 

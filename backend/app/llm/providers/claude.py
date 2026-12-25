@@ -48,7 +48,8 @@ class ClaudeProvider:
                 status=e.status_code,
                 error_type=e.type,
                 error_code=e.error_code,
-                maybe_billed=e.status_code == 504,
+                # 504 외에 500 등으로도 timeout_error 가 올 수 있다(공식 오류 문서).
+                maybe_billed=e.status_code == 504 or e.type == "timeout_error",
             ) from e
         except anthropic.APIConnectionError as e:  # APITimeoutError 포함
             raise ProviderError("claude", "", error_type=type(e).__name__, maybe_billed=True) from e

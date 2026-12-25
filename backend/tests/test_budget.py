@@ -17,7 +17,7 @@ from app.llm.errors import (
     SmokeLimitError,
     TaskBudgetExceededError,
 )
-from app.llm.types import Purpose, TaskScope
+from app.llm.types import Message, Purpose, TaskScope
 from tests.helpers import (
     CLAUDE,
     RESERVED,
@@ -233,6 +233,82 @@ async def test_override_only_charges_the_part_over_limit(owner, runtime) -> None
     assert (await policy(owner, "daily"))["one_time_override_tokens"] == 2_500
 
 
+async def test_override_does_not_bypass_cost_cap(owner, runtime) -> None:
+    """토큰 상한에 여유가 있어도 비용 상한을 넘는 몫은 override 로만 감당한다."""
+    await set_policies(
+        owner,
+        daily={
+            "max_tokens": 1_000_000,
+            "max_cost_usd": Decimal("0.01"),
+            "one_time_override_tokens": 100,
+        },
+    )
+    with pytest.raises(BudgetInsufficientForRequestError):
+        await breaker(runtime).reserve(request(max_output_tokens=16_000), CLAUDE)
+
+
+@pytest.mark.parametrize(("scope", "days"), [("daily", 1), ("monthly", 7)])
+async def test_override_expires_with_its_period(owner, runtime, scope: str, days: int) -> None:
+    await set_policies(owner, **{scope: 5_000})
+    now = datetime(2026, 12, 25, 3, tzinfo=UTC)
+    b, operator = (breaker(e, clock=lambda: now) for e in (runtime, owner))
+    await b.settle(await b.reserve(request(), CLAUDE), CLAUDE, 5_000, 0)
+    await operator.unlock(scope, reason="r", one_time_override_tokens=3_000)
+    await b.release(await b.reserve(request(), CLAUDE))  # 같은 기간에는 유효
+    now += timedelta(days=days)
+    await b.settle(await b.reserve(request(task_id="next"), CLAUDE), CLAUDE, 5_000, 0)
+    assert (await policy(owner, scope))["hard_stop_locked"]
+
+
+async def test_set_limit_keeps_unspecified_values_and_drops_override(owner) -> None:
+    await set_policies(
+        owner,
+        daily={"max_tokens": 10, "max_cost_usd": Decimal(1), "one_time_override_tokens": 5},
+    )
+    b = breaker(owner)
+    await b.set_limit("daily", reason="r", max_tokens=20)
+    p = await policy(owner, "daily")
+    assert (p["max_tokens"], p["max_cost_usd"], p["calibration_status"]) == (20, 1, "calibrated")
+    assert p["one_time_override_tokens"] == 0
+    await b.set_limit("daily", reason="r", clear_cost=True, calibrated=False)
+    p = await policy(owner, "daily")
+    assert (p["max_tokens"], p["max_cost_usd"], p["calibration_status"]) == (20, None, "pending")
+    with pytest.raises(ValueError, match="하나는 필요"):
+        await b.set_limit("daily", reason="r", clear_tokens=True)
+    with pytest.raises(ValueError, match="demo_temp"):
+        await b.set_limit("daily", reason="r", new_window=True)
+
+
+async def test_demo_window_restarts_only_when_asked(owner, runtime) -> None:
+    await set_policies(owner, demo_temp=6_000)
+    demo = {"purpose": Purpose.CALIBRATION_DEMO}
+    await spend(runtime, 5_000, **demo)
+    operator = breaker(owner)
+    # 상한만 바꾸면 누적은 이어진다(중간 조정으로 누적이 지워지지 않게).
+    await operator.set_limit("demo_temp", reason="조정", max_tokens=4_000)
+    with pytest.raises(BudgetHardStopError):
+        await breaker(runtime).reserve(request(**demo), CLAUDE)
+    await operator.set_limit("demo_temp", reason="Phase 2 시연", new_window=True)
+    await operator.unlock("demo_temp", reason="Phase 2 시연", new_limit_tokens=4_000)
+    await spend(runtime, 100, **demo)
+    status = {p["scope"]: p for p in await operator.status()}
+    assert status["demo_temp"]["consumed_tokens"] == 100
+    assert status["daily"]["consumed_tokens"] == 5_100  # 기간 누적은 그대로
+
+
+async def test_calibration_report_gives_limits_that_admit_the_same_work(owner, runtime) -> None:
+    await set_policies(owner)
+    demo = request(
+        purpose=Purpose.CALIBRATION_DEMO, messages=(Message(role="user", content="가" * 3_000),)
+    )
+    b = breaker(runtime)
+    await b.settle(await b.reserve(demo, CLAUDE), CLAUDE, 3_500, 500)
+    (item,) = await breaker(owner).calibration_report()
+    assert item["max_call_reserved"] > item["max_call_actual"] * 1.5  # 1.5배만으로는 거부됨
+    await set_policies(owner, request=item["min_request_limit"], qa_single=item["min_task_limit"])
+    await b.reserve(demo.model_copy(update={"purpose": Purpose.QA}), CLAUDE)
+
+
 async def test_unlock_rules(owner, runtime) -> None:
     await set_policies(owner, daily=5_000)
     b = breaker(owner)
@@ -260,5 +336,8 @@ async def test_cli_roundtrip(owner, db_urls, capsys) -> None:
     assert (await policy(owner, "daily"))["max_tokens"] == 100
     assert await run(["budget", "status"], settings) == 0
     assert "scope=daily" in capsys.readouterr().out
+    demo = ["budget", "set-limit", "--scope", "demo_temp", "--max-cost-usd", "1"]
+    assert await run([*demo, "--new-window", "--reason", "r"], settings) == 0
+    assert await run(["budget", "calibration-report"], settings) == 0
     unlock = ["budget", "unlock", "--scope", "daily", "--new-limit", "200", "--reason", "r"]
     assert await run(unlock, settings) == 2  # 잠겨 있지 않음

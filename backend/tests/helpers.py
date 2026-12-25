@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from typing import Any, ClassVar
 
-from sqlalchemy import text, update
+from sqlalchemy import func, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
@@ -121,7 +121,13 @@ async def set_policies(owner: AsyncEngine, **limits: int | Decimal | dict[str, A
             await conn.execute(
                 update(BudgetPolicy)
                 .where(BudgetPolicy.scope == scope)
-                .values({"calibration_status": "calibrated", **values})
+                .values(
+                    {
+                        "calibration_status": "calibrated",
+                        "override_granted_at": func.now(),
+                        **values,
+                    }
+                )
             )
 
 

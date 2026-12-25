@@ -48,6 +48,25 @@ def test_no_direct_llm_imports() -> None:
     assert offenders == []
 
 
+def test_provider_modules_are_used_only_by_gateway() -> None:
+    allowed = {APP / "llm" / "gateway.py", *(APP / "llm" / "providers").rglob("*.py")}
+    offenders = [
+        str(path.relative_to(APP))
+        for path in set(APP.rglob("*.py")) - allowed
+        if any(
+            n.startswith("app.llm.providers") for n in _imports(ast.parse(path.read_text("utf-8")))
+        )
+    ]
+    assert offenders == []
+
+
+def test_keys_in_dotenv_are_not_loaded_during_tests(tmp_path) -> None:
+    env = tmp_path / ".env"
+    env.write_text("ANTHROPIC_API_KEY=dummy\nGEMINI_API_KEY=dummy\n", "utf-8")
+    settings = Settings(_env_file=env)
+    assert settings.anthropic_api_key is None and settings.gemini_api_key is None
+
+
 @pytest.mark.parametrize(
     "code",
     [

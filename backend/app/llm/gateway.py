@@ -111,7 +111,8 @@ class LLMGateway:
             self._breaker.settle(reservation, spec, response.input_tokens, response.output_tokens)
         )
         result = self._result(response, spec, source="live", fallback_used=fallback_used)
-        if result.is_complete and not self._scan(response.text):
+        # 캐시는 1순위 모델 키로만 읽으므로 폴백 응답은 저장하지 않는다.
+        if not fallback_used and result.is_complete and not self._scan(response.text):
             await self._cache.put(cache_key(req, spec), spec, response)
         return result
 

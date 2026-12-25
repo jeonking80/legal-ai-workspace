@@ -4,6 +4,8 @@ python -m app.cli budget seed
 python -m app.cli budget status
 python -m app.cli budget set-limit --scope demo_temp --max-tokens 200000 --reason "..."
 python -m app.cli budget set-limit --scope qa_single --max-tokens 30000 --calibrated --reason "..."
+python -m app.cli budget set-limit --scope demo_temp --max-tokens 80000 --new-window --reason "..."
+python -m app.cli budget calibration-report
 python -m app.cli budget unlock --scope monthly --new-limit 3000000 --reason "..."
 python -m app.cli budget expire-stale
 """
@@ -49,14 +51,21 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     budget = parser.add_subparsers(dest="group", required=True).add_parser("budget")
     cmd = budget.add_subparsers(dest="command", required=True)
-    for name in ("seed", "status", "expire-stale"):
+    for name in ("seed", "status", "expire-stale", "calibration-report"):
         cmd.add_parser(name)
 
     limit = cmd.add_parser("set-limit", help="시연 임시 상한 설정 / 실측 후 상한 확정")
     limit.add_argument("--scope", required=True, choices=sorted(ALL_SCOPES))
     limit.add_argument("--max-tokens", type=int)
     limit.add_argument("--max-cost-usd", type=Decimal)
-    limit.add_argument("--calibrated", action="store_true")
+    limit.add_argument("--clear-token-limit", action="store_true")
+    limit.add_argument("--clear-cost-limit", action="store_true")
+    status = limit.add_mutually_exclusive_group()
+    status.add_argument("--calibrated", dest="calibrated", action="store_true", default=None)
+    status.add_argument("--pending", dest="calibrated", action="store_false")
+    limit.add_argument(
+        "--new-window", action="store_true", help="demo_temp 누적을 지금부터 다시 센다"
+    )
     limit.add_argument("--reason", required=True)
 
     unlock = cmd.add_parser("unlock", help="Hard Stop 해제")
@@ -81,6 +90,9 @@ async def run(argv: list[str], settings: Settings) -> int:
         elif args.command == "status":
             for item in await breaker.status():
                 print(" ".join(f"{k}={v}" for k, v in item.items()))
+        elif args.command == "calibration-report":
+            for item in await breaker.calibration_report():
+                print(" ".join(f"{k}={v}" for k, v in item.items()))
         elif args.command == "expire-stale":
             print(f"고아 예약 {await breaker.expire_stale()}건 정리")
         elif args.command == "set-limit":
@@ -89,7 +101,10 @@ async def run(argv: list[str], settings: Settings) -> int:
                 reason=args.reason,
                 max_tokens=args.max_tokens,
                 max_cost_usd=args.max_cost_usd,
+                clear_tokens=args.clear_token_limit,
+                clear_cost=args.clear_cost_limit,
                 calibrated=args.calibrated,
+                new_window=args.new_window,
             )
             print(f"{args.scope} 상한을 변경했습니다")
         elif args.command == "unlock":

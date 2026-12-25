@@ -145,10 +145,11 @@ async def test_transient_error_falls_back_with_separate_reservation(owner, runti
     assert (row["provider"], row["fallback_used"]) == ("gemini", True)
 
 
-async def test_fallback_response_is_not_served_as_primary_cache(runtime) -> None:
+async def test_fallback_response_is_not_cached(owner, runtime) -> None:
     claude, gemini = StubProvider(OVERLOADED), StubProvider()
     gw = gateway(runtime, claude, gemini)
     await gw.complete(request(allow_fallback=True))
+    assert await rows(owner, "SELECT 1 FROM llm_response_cache") == []
     again = await gw.complete(request(allow_fallback=True))
     assert (again.provider, again.cache_hit) == ("claude", False)
 

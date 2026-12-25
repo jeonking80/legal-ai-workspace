@@ -72,6 +72,10 @@ class BudgetPolicy(Base):
     max_tokens: Mapped[int | None] = mapped_column(BigInteger)
     max_cost_usd: Mapped[Decimal | None] = mapped_column(USD)
     one_time_override_tokens: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    # 1회성 허용량은 부여한 기간(일/월, 시연 구간) 안에서만 유효하다. NULL 이면 무효.
+    override_granted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # demo_temp 전용: 이 시각 이후의 시연·스모크만 누적한다. NULL 이면 전체 기간.
+    window_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     hard_stop_locked: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     locked_reason: Mapped[str | None] = mapped_column(Text)
     calibration_status: Mapped[str] = mapped_column(Text, server_default=text("'pending'"))

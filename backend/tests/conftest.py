@@ -18,13 +18,14 @@ for _key in list(os.environ):
     upper = _key.upper()
     # 로컬 프록시(127.0.0.1)를 거치면 소켓 차단을 우회하므로 프록시 설정도 지운다.
     if upper.endswith("_PROXY") or upper in {
-        "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_BASE_URL",
-        "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
     }:
         del os.environ[_key]
+# 지우기만 하면 저장소 루트 .env 의 실제 키가 Settings 로 읽히므로 빈 값으로 덮는다.
+os.environ["ANTHROPIC_API_KEY"] = ""
+os.environ["GEMINI_API_KEY"] = ""
 
 
 class OutboundBlockedError(RuntimeError):
