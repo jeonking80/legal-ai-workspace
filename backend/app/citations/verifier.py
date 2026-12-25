@@ -205,16 +205,28 @@ class CitationVerifier:
             return RejectReason.SPAN_MISMATCH
         quote = _restore_tokens(quote, aliases)
         needle, _ = _squash(quote)
-        haystack, positions = _squash(unit.content)
+        haystack, _ = _squash(unit.content)
         # 4. 최소 길이. 단위 전문이 8자 미만이면 전문 완전 일치만 허용
         if _meaningful_length(quote) < MIN_QUOTE_CHARS and not (
             needle == haystack and 0 < _meaningful_length(unit.content) < MIN_QUOTE_CHARS
         ):
             return RejectReason.TOO_SHORT
-        # 5. 연속 부분문자열
-        found = haystack.find(needle)
-        if found < 0:
-            return RejectReason.SPAN_MISMATCH
+        # 5. 연속 부분문자열. 긴 조항을 나누면 상위 단위에는 항 앞의 본문만 남는다.
+        #    모델이 상위 ID 로 적은 구절은 같은 청크에 준 하위 단위에서 찾아,
+        #    가장 좁은 단위의 인용으로 바로잡는다.
+        if needle not in haystack:
+            inner = [
+                u
+                for u in units
+                if u.document_id == unit.document_id
+                and u.canonical_id.startswith(unit.canonical_id + ":")
+                and needle in _squash(u.content)[0]
+            ]
+            if not inner:
+                return RejectReason.SPAN_MISMATCH
+            unit = min(inner, key=lambda u: len(u.content))
+        haystack, positions = _squash(unit.content)
+        found = haystack.index(needle)
         start, end = positions[found], positions[found + len(needle) - 1] + 1
         text = unit.content[start:end]
         return VerifiedCitation(

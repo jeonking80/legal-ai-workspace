@@ -514,6 +514,7 @@ stateDiagram-v2
 | 1.1 화면 도구 | 부품이 적어 `shadcn/ui` 대신 직접 만든 부품, `Vitest` 대신 `node --test`. 브라우저는 Next.js 라우트 핸들러(`/api/[...path]`)만 호출하고, 여기서 Origin·본문 크기를 검사해 백엔드로 넘긴다(TLS 를 앞단에서 끝내면 `PUBLIC_ORIGIN` 필수). |
 | 1.3 설정 | `config/retrieval.yaml`(임베딩 리비전·검색 임계치), `config/legal_terms.yaml`(질의 확장 사전) 추가. |
 | 2.3 보류 | 1차 보류는 `min_cosine` 과 `min_keyword_coverage` 가 **둘 다** 낮을 때만 한다. 나머지는 LLM 지시와 `CitationVerifier` 가 맡는다. |
+| 2.4 상위 ID 인용 | 긴 조항을 여러 청크로 나누면 상위 단위(`별지1`)에는 항 앞의 본문만 남는다. 모델이 상위 ID 로 적은 구절은 **같은 청크에 준 하위 단위**에서 찾아 가장 좁은 단위의 ID 로 바로잡는다. 프롬프트에 없던 항이나 원문과 다른 구절은 그대로 거부한다. |
 | 5.2 ④ `demo_temp` 잠금 | 시연·스모크 호출만 막고 다른 작업은 막지 않는다. `window_started_at` 이후만 누적하며 `--new-window` 로 새로 시작한다. |
 | 5.4 상한 확정 | `budget calibration-report` 가 실측치와 함께, 예약이 거부되지 않을 하한(`min_request_limit`, `min_task_limit`)을 보여 준다. 상한은 둘 중 큰 값 이상으로 잡는다. |
 | 6.1 `budget_policies` 등 | 금액은 `NUMERIC(16,8)`. `override_granted_at`, `window_started_at` 추가(0002). |

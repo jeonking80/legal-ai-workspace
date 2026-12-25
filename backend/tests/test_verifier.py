@@ -13,7 +13,11 @@ from app.citations.verifier import (
     RejectReason,
     UnitRef,
     VerifiedAnswer,
+    VerifiedCitation,
 )
+from app.core.config import Settings
+from app.ingestion.legal_chunker import chunk_document
+from app.retrieval.corpus import load_manifest
 
 CHUNK, OTHER, DOC = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
 TEXT = "임대인 [인물A]은 계약 종료일에\n보증금 전액을 반환한다. [주소1] 주택을 인도한다."
@@ -158,3 +162,78 @@ def test_abstained_answer_never_carries_claims() -> None:
     assert answer.abstained and answer.claims == [] and answer.unverified_claims == []
     with pytest.raises(ValidationError):
         VerifiedAnswer(**(answer.model_dump() | {"conclusion_polarity": "affirmative"}))
+
+
+# 긴 조항을 나누면 상위 단위에는 항 앞의 본문만 남는다. 아래는 실측에서 상위 ID 로 온 인용이다.
+APPENDIX = "contract:kr-moj-housing-lease-contract:2023-10-06:별지1"
+QUOTES_UNDER_PARENT = {
+    "제2항": [
+        "① 수도권 전역, 광역시, 세종시 및 도(道)의 시(市) 지역에서 보증금 6천만원 또는 "
+        "월차임 30만원을 초과하여 주택임대차",
+        "금액의 변동이 있는 재계약･갱신계약 포함",
+        "임대인과 임차인은 계약체결일로부터 30일 이내에 시군",
+        "공동(계약서를 제출하는 경우 단독신고 가능)으로 신고하여야 합니다.",
+        "계약을 체결(금액의 변동이 있는 재계약･갱신계약 포함)한 경우, 임대인과 임차인은 "
+        "계약체결일로부터 30일 이내에 시군",
+    ],
+    "제3항": [
+        "계약기간 중 보증금을 증액하거나, 재계약 또는 계약갱신 과정에서 보증금을 증액한 경우에는 "
+        "증액된 보증금액에 대한 우선",
+        "변제권을 확보하기 위하여 반드시 다시 확정일자를 받아야 합니다.",
+    ],
+}
+
+
+def cite_appendix(quote: str, unit: str, paragraph: str) -> VerifiedAnswer:
+    """실제 표준계약서에서 별지1 의 한 항만 프롬프트에 넣었을 때의 검증 결과."""
+    entry, text = next(
+        (e, t) for e, t in load_manifest(Settings().corpus_dir) if APPENDIX.startswith(e.id_prefix)
+    )
+    doc = chunk_document(text, entry.doc_type, entry.id_prefix)
+    chunk = next(c for c in doc.chunks if f"{APPENDIX}:{paragraph}" in c.unit_ids)
+    allowed = [
+        UnitRef(uuid.uuid4(), DOC, u.canonical_id, u.content, u.char_start)
+        for u in doc.units
+        if u.canonical_id in chunk.unit_ids
+    ]
+    citation = Citation(chunk_id=str(CHUNK), canonical_citation_id=unit, quoted_span=quote)
+    answer = CitationVerifier({CHUNK: allowed}).verify(
+        LlmAnswer(
+            abstained=False,
+            abstain_reason=None,
+            conclusion_polarity="affirmative",
+            answer_segments=[AnswerSegment(claim="주장", citations=[citation])],
+        )
+    )
+    for claim in answer.claims:
+        for c in claim.citations:
+            assert text[c.char_start : c.char_end] == c.quoted_text
+    return answer
+
+
+@pytest.mark.parametrize(("paragraph", "quotes"), QUOTES_UNDER_PARENT.items())
+def test_parent_id_is_narrowed_to_the_quoted_paragraph(paragraph: str, quotes: list[str]) -> None:
+    for quote in quotes:
+        cited = cite_appendix(quote, APPENDIX, paragraph).claims[0].citations[0]
+        assert cited.canonical_citation_id == f"{APPENDIX}:{paragraph}"
+
+
+def test_narrowing_never_leaves_the_given_chunk_or_parent() -> None:
+    (quote, *_), other = QUOTES_UNDER_PARENT["제3항"], QUOTES_UNDER_PARENT["제2항"][0]
+    # 프롬프트에 없던 항의 구절, 고친 구절, 형제 항의 ID 는 그대로 거부한다.
+    assert reason(cite_appendix(quote, APPENDIX, "제2항")) is RejectReason.SPAN_MISMATCH
+    altered = other.replace("6천만원", "9천만원")
+    assert reason(cite_appendix(altered, APPENDIX, "제2항")) is RejectReason.SPAN_MISMATCH
+    parent = UnitRef(uuid.uuid4(), DOC, "c:제1조", "제1조 머리글입니다", 0)
+    sibling = UnitRef(uuid.uuid4(), DOC, "c:제1조의2:제1항", "임차인은 차임을 매월 지급한다", 20)
+    citation = Citation(
+        chunk_id=str(CHUNK), canonical_citation_id="c:제1조", quoted_span="차임을 매월 지급한다"
+    )
+    verifier = CitationVerifier({CHUNK: [parent, sibling]})
+    assert verifier._check(citation) is RejectReason.SPAN_MISMATCH
+    # 항과 호 모두에 있으면 가장 좁은 단위로 적는다.
+    wide = UnitRef(uuid.uuid4(), DOC, "c:제1조:제1항", "① 1. 차임을 매월 지급한다", 20)
+    narrow = UnitRef(uuid.uuid4(), DOC, "c:제1조:제1항:제1호", "1. 차임을 매월 지급한다", 22)
+    found = CitationVerifier({CHUNK: [parent, wide, narrow]})._check(citation)
+    assert isinstance(found, VerifiedCitation)
+    assert (found.canonical_citation_id, found.char_start) == ("c:제1조:제1항:제1호", 25)
