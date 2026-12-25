@@ -134,6 +134,10 @@ class EvalRunner:
 
     async def _execute(self, run_id: uuid.UUID, *, retry_provider_errors: bool = False) -> None:
         async with self._exclusive(run_id):
+            # 잠금을 기다리지 않으므로 앞 검사 뒤에 다른 실행이 끝냈을 수 있다.
+            async with self._engine.connect() as conn:
+                if (await _load_run(conn, run_id)).status == "completed":
+                    raise EvalError("이미 끝난 실행입니다")
             status, stopped = "interrupted", None
             try:
                 status, stopped = await self._loop(run_id, retry_provider_errors)
@@ -158,8 +162,6 @@ class EvalRunner:
     ) -> tuple[str, dict[str, Any] | None]:
         async with self._engine.begin() as conn:
             run = await _load_run(conn, run_id)
-            if run.status == "completed":
-                raise EvalError("이미 끝난 실행입니다")
             if retry_provider_errors:
                 # 장애로 답을 받지 못한 문항은 복구 뒤 다시 묻는다. 쓴 토큰은 원장에 남아 있다.
                 await conn.execute(

@@ -504,3 +504,29 @@ stateDiagram-v2
 | 중간 | 5 | 인물 외 가명(`[주소1]`, `[연락처1]`, `[계좌1]`, `[식별번호1]`) 문서 접두어 기본 분리·선택 통합·역변환 | 2.4 ③ · 3.3 · 4.3 · 8 |
 | 중간 | 6 | LLM 출력 JSON `conclusion_polarity` 필드 추가 · 동의어 그룹/금지 모순 채점 · `needs_human_review` 라우팅 | 2.4 · 6.1 · 7.2 |
 | 낮음 | 7~13 | 승인 3자 해시 비교 / `embedding_cache` 복합키·`bge-m3` 차원 마이그레이션 / 예약분만 100% 초과 시 요청 거부(전역 잠금 없음) / `demo_temp_cap NULL` 거부·Gemini 폴백 별도 예약·고아 예약 정리·`one_time_override_tokens` 차감 / 작업 `scope`별 `calibration_status` / 성명 직후 괄호 생년월일 탐지·벤치마크 / `admin` 열람 로그·테이블 수 `22개` 통일 | 2.3 · 3.1 · 4.3 · 5.2 · 5.4 · 6.1~6.3 · 7.4 |
+
+#### C. Phase 1 구현 정합화 (구현 리뷰에서 승인된 차이)
+
+본문과 아래 표가 다르면 **아래 표가 실제 구현**이다.
+
+| 본문 | 실제 구현 |
+| --- | --- |
+| 1.1 화면 도구 | 부품이 적어 `shadcn/ui` 대신 직접 만든 부품, `Vitest` 대신 `node --test`. 브라우저는 Next.js 라우트 핸들러(`/api/[...path]`)만 호출하고, 여기서 Origin·본문 크기를 검사해 백엔드로 넘긴다(TLS 를 앞단에서 끝내면 `PUBLIC_ORIGIN` 필수). |
+| 1.3 설정 | `config/retrieval.yaml`(임베딩 리비전·검색 임계치), `config/legal_terms.yaml`(질의 확장 사전) 추가. |
+| 2.3 보류 | 1차 보류는 `min_cosine` 과 `min_keyword_coverage` 가 **둘 다** 낮을 때만 한다. 나머지는 LLM 지시와 `CitationVerifier` 가 맡는다. |
+| 5.2 ④ `demo_temp` 잠금 | 시연·스모크 호출만 막고 다른 작업은 막지 않는다. `window_started_at` 이후만 누적하며 `--new-window` 로 새로 시작한다. |
+| 5.4 상한 확정 | `budget calibration-report` 가 실측치와 함께, 예약이 거부되지 않을 하한(`min_request_limit`, `min_task_limit`)을 보여 준다. 상한은 둘 중 큰 값 이상으로 잡는다. |
+| 6.1 `budget_policies` 등 | 금액은 `NUMERIC(16,8)`. `override_granted_at`, `window_started_at` 추가(0002). |
+| 6.1 `token_usage_ledger` | `reservation_id (UNIQUE)` 로 한 예약이 두 번 정산되지 않게 한다. |
+| 6.1 추가 테이블 | `user_sessions`(세션 저장). |
+| 6.1 `documents` | `superseded_at` 추가(새 판이 오면 옛 판을 검색에서 뺀다). 업로드 문서의 `file_sha256` 은 원본이 아니라 **마스킹본**의 해시다. |
+| 6.1 `document_chunks` | `chunk_index` 추가. |
+| 6.1 `embedding_cache` | 구현하지 않음(로컬 임베딩이라 비용이 없다). |
+| 6.1 접근 통제 | `app_runtime` 은 공개 코퍼스에 청크·인용 단위를 넣을 수 없다(RLS, 0004). 평가 테이블에는 권한이 없다(0005). |
+| 6.1 `eval_*` | `prompt_search_configs`·`config_id` 대신 `eval_runs.config_json` 에 프롬프트 해시·모델·검색 설정·자료 해시를 남긴다. `item_ids`, `purpose`, `llm_mode`, `stop_report` 추가. `rubric_scores`·`triggered_by`·`created_by` 는 이후 Phase 로 미룸. |
+| 6.4 입력 한도 | 질문 600자, 문서 본문 20만 자, 질문당 내 문서 10개, 파일 20MB. 질문은 앞선 대화를 이어받지 않는다. |
+| 7.2 문항 스키마 | `expected_conclusion_polarity` 에 `not_applicable`(예/아니요가 아닌 질문, 극성 검사 생략) 추가. `expected_citation_ids` 의 배열 원소는 그중 하나만 인용하면 되는 대체 근거. `category`, `reference_answer`, `human_reviewed` 추가. |
+| 7.2 채점 | 필수 인용은 ID 문자열이 아니라 인용 구절이 기대한 단위 안에 있는지로 판정한다. 응답 잘림·형식·공급자 오류로 생긴 보류는 통과가 아니다. 모의 실행은 `abstain` 이며 측정값으로 쓰지 않는다. |
+
+**알려진 한계**: 준용 조문을 따라가는 검색이 없다(예: 민법 제654조 → 제616조). 표준계약서 `별지1` 의 인용 단위가 커서 인용
+위치 판정이 느슨하다. 로그인 시도 제한과 nonce 기반 CSP 는 배포 전에 넣어야 한다.

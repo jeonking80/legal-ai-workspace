@@ -475,6 +475,16 @@ async def test_provider_failure_is_a_failed_item_without_fallback(
     assert len(provider.prompts) == 6
 
 
+async def test_late_resume_keeps_completed_status(owner: AsyncEngine, make: Make) -> None:
+    """사전 검사를 통과한 뒤 다른 실행이 먼저 끝냈더라도 완료 상태를 덮어쓰지 않는다."""
+    runner, provider = await make()
+    run_id = await runner.start("dev_tuning_10", SMALL)
+    with pytest.raises(EvalError, match="이미 끝난"):
+        await runner._execute(run_id, retry_provider_errors=True)
+    assert (await load_report(owner, run_id))["status"] == "completed"
+    assert len(provider.prompts) == 2
+
+
 async def test_same_run_cannot_execute_twice(owner: AsyncEngine, make: Make) -> None:
     runner, provider = await make(policies={"eval_run": 10})
     run_id = await runner.start("dev_tuning_10", SMALL)

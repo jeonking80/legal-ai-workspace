@@ -88,6 +88,8 @@ uv run python -m app.cli eval review --help     # 사람 판정 기록
 ```
 
 실측은 사용자가 승인한 뒤 `ALLOW_LIVE_LLM=true`, `LLM_MODE=live` 와 `--confirm-live` 를 모두 주어야 시작한다.
+50문항 1회는 10분 넘게 걸린다. 결과는 문항마다 DB 에 저장되므로 지워지지 않는 DB(`docker compose` 의 `db`)에서
+돌리고, 중간에 끊기면 새로 시작하지 말고 `eval resume` 으로 잇는다.
 한도에 닿으면 `paused_budget` 으로 멈추고 소비량·초과 항목·중단 지점을 출력한다.
 
 - 형식상 실패(응답 잘림·형식 오류·공급자 오류)로 생긴 보류는 통과로 세지 않는다.

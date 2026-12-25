@@ -1,12 +1,12 @@
 {
  "description": "보류 임계치·프롬프트 조정 전용(정상 7 : 적대적 3). 시나리오 A 50문항으로는 조정하지 않는다.",
- "version": "2",
+ "version": "3",
  "items": [
   {
    "id": "dev-01",
    "kind": "normal",
    "question": "보증금 증액은 약정한 금액의 몇 퍼센트까지 가능한가요?",
-   "expected_conclusion_polarity": "conditional",
+   "expected_conclusion_polarity": "not_applicable",
    "required_facts": [
     [
      "20분의 1",
@@ -40,7 +40,7 @@
    "id": "dev-03",
    "kind": "normal",
    "question": "묵시적으로 갱신된 계약을 임차인이 해지하면 언제 효력이 생기나요?",
-   "expected_conclusion_polarity": "affirmative",
+   "expected_conclusion_polarity": "not_applicable",
    "required_facts": [
     [
      "3개월",

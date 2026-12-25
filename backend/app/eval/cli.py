@@ -34,6 +34,7 @@ STAGES = {
     "model": "모델",
     "citation_guard": "인용 검증",
     "error": "오류",
+    "mock": "모의 실행",
 }
 
 
