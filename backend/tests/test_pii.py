@@ -48,9 +48,16 @@ def masked(text: str, *names: str) -> str:
     return mask(text, engine(*names).detect(text)).text
 
 
-def test_fail_closed_without_ner() -> None:
+def test_fail_closed_without_or_with_tampered_model(tmp_path: Path) -> None:
     with pytest.raises(PiiEngineUnavailableError):
-        PiiEngine.from_config(RULES)
+        PiiEngine.from_config(RULES, tmp_path)
+    ner = PiiRules.load(RULES).ner
+    for name in ner.files:
+        target = ner.directory(tmp_path) / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"tampered")
+    with pytest.raises(PiiEngineUnavailableError):
+        PiiEngine.from_config(RULES, tmp_path)
 
     class Broken:
         def find(self, text: str) -> list[PiiSpan]:
@@ -102,12 +109,47 @@ def test_user_spans_are_validated(spans: list[tuple[int, int]]) -> None:
         mask("가나다라", [PiiSpan(*s, PiiKind.PERSON) for s in spans])
 
 
+def test_partial_and_sealed_names() -> None:
+    assert masked("그날 명소희를 만났다", "희") == "그날 [인물A]를 만났다"
+    assert masked("영수함 (탁은별 인) 탁은별", "탁은별 인") == "영수함 ([인물A] 인) [인물A]"
+
+
+def test_real_name_ending_with_legal_term_is_kept() -> None:
+    assert masked("성명: 김현재") == "성명: [인물A]"
+    assert masked("차임을 지급한다", "차임") == "차임을 지급한다"
+
+
 def test_benchmark_numeric_and_address_rules() -> None:
-    """이름(인물)은 NER 모델 확정 뒤 전체 98%/90% 기준으로 함께 검사한다."""
+    """NER 없이도 번호·주소 규칙만으로 지켜야 하는 부분."""
     score = benchmark.run(engine(), ROOT / "evals/pii_benchmark.json")
     assert sum(score.expected.values()) >= 100
     assert [m for m in score.missed if " 인물:" not in m] == []
     assert score.false_positives == []
+
+
+# ── 실제 NER 모델 ────────────────────────────────────────────────────────────
+
+MODELS = ROOT / "models"
+
+
+@pytest.fixture(scope="module")
+def real_engine() -> PiiEngine:
+    if not PiiRules.load(RULES).ner.directory(MODELS).exists():
+        pytest.skip("NER 모델 없음: `uv run python -m app.pii.model_files` 를 먼저 실행하세요")
+    return PiiEngine.from_config(RULES, MODELS)
+
+
+def test_benchmark_meets_prd_targets(real_engine: PiiEngine) -> None:
+    score = benchmark.run(real_engine, ROOT / "evals/pii_benchmark.json")
+    assert score.recall >= 0.98, score.missed
+    assert score.precision >= 0.90, score.false_positives
+
+
+@pytest.mark.parametrize("filler", ["-1" * 140, "계약 내용을 확인하였다 " * 100])
+def test_names_at_the_end_of_long_text_are_found(real_engine: PiiEngine, filler: str) -> None:
+    """토크나이저 배포 파일의 기본 절단(256토큰)과 창 분할이 뒷부분을 버리지 않아야 한다."""
+    text = f"{filler} 임차인 봉하진은 승낙하였다."
+    assert "봉하진" not in mask(text, real_engine.detect(text)).text
 
 
 # ── 임시 보관소 ──────────────────────────────────────────────────────────────

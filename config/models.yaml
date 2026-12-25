@@ -18,12 +18,12 @@ models:
     verified: true
   gemini_fallback:
     provider: gemini
-    # 모델 ID 와 단가를 공식 가격 페이지에서 직접 확인하기 전까지 실호출 금지.
-    # 단가는 2027-01-01 이후 표준가로 알려진 값(검색 결과 기준, 미확정).
+    # 공식 가격 문서(aistudio.google.com/docs/pricing) 확인: 2026-12-31 까지 0.75/3.75,
+    # 2027-01-01 부터 1.50/7.50. 과소 추정을 막기 위해 높은 쪽을 쓴다.
     model: gemini-3.8-flash
     input_usd_per_mtok: "1.50"
     output_usd_per_mtok: "7.50"
-    verified: false
+    verified: true
 tiers:
   main: {primary: claude_main, fallback: gemini_fallback}
   light: {primary: claude_light, fallback: gemini_fallback}

@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.core.errors import AppError
 from app.pii import patterns
+from app.pii.model_files import NerConfig
 
 
 class PiiEngineUnavailableError(AppError):
@@ -50,18 +51,12 @@ class NerModel(Protocol):
     def find(self, text: str) -> list[PiiSpan]: ...
 
 
-class _NerConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    model: str | None
-    revision: str | None
-
-
 class PiiRules(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: str
     allow_patterns: list[re.Pattern[str]]
     not_person: list[str]
-    ner: _NerConfig
+    ner: NerConfig
 
     @classmethod
     def load(cls, path: Path) -> PiiRules:
@@ -105,6 +100,20 @@ _NAME_THEN_DATE = re.compile(
 )
 
 
+def _tidy_name(text: str, span: PiiSpan) -> PiiSpan:
+    """모델이 이름의 뒷글자만 잡거나 날인 표시까지 잡은 경우를 바로잡는다."""
+    if span.kind is not PiiKind.PERSON:
+        return span
+    start, end = span.start, span.end
+    seal = re.search(r"[ \t]+\(?(?:인|印)\)?$", text[start:end])
+    if seal:
+        end = start + seal.start()
+    word = re.search(r"[가-힣]+$", text[:start][-10:])
+    if word and re.match(r"[가-힣]", text[start:end]) and len(word[0]) + end - start <= 4:
+        start -= len(word[0])
+    return PiiSpan(start, end, span.kind)
+
+
 def _overlaps(a: PiiSpan, b: PiiSpan) -> bool:
     return a.start < b.end and b.start < a.end
 
@@ -115,14 +124,23 @@ class PiiEngine:
         self._rules = rules
 
     @classmethod
-    def from_config(cls, path: Path) -> PiiEngine:
-        """NER 없이 정규식만으로 동작하는 경로는 두지 않는다."""
-        rules = PiiRules.load(path)
-        raise PiiEngineUnavailableError(
-            "개인정보 탐지 모델이 설치되지 않아 문서를 받을 수 없습니다"
-            if rules.ner.model is None
-            else "설정된 개인정보 탐지 모델을 불러올 수 없습니다"
-        )
+    def from_config(cls, rules_path: Path, models_dir: Path) -> PiiEngine:
+        """모델이 없거나 손상되면 정규식만으로 우회하지 않고 막는다."""
+        rules = PiiRules.load(rules_path)
+        try:
+            from app.pii.ner_onnx import OnnxNer
+
+            directory = rules.ner.verify(models_dir)
+            ner = OnnxNer(
+                directory / rules.ner.model,
+                directory / rules.ner.tokenizer,
+                directory / rules.ner.config,
+            )
+        except Exception as err:
+            raise PiiEngineUnavailableError(
+                "개인정보 탐지 모델을 불러올 수 없어 문서를 받을 수 없습니다"
+            ) from err
+        return cls(ner, rules)
 
     def detect(self, text: str) -> list[PiiSpan]:
         """겹치지 않는 구간을 위치 순서로 돌려준다."""
@@ -131,7 +149,7 @@ class PiiEngine:
         except Exception as err:
             raise PiiEngineUnavailableError("개인정보 탐지 모델 실행에 실패했습니다") from err
         confirmed, candidates = self._deterministic(text)
-        candidates += [s for s in ner_spans if s.start < s.end]
+        candidates += [_tidy_name(text, s) for s in ner_spans if s.start < s.end]
         candidates += self._birth_dates_after(text, ner_spans)
 
         allowed = [
@@ -150,8 +168,9 @@ class PiiEngine:
         return _merge(spans)
 
     def _is_name(self, name: str) -> bool:
-        bare = re.sub(r"(?<=..)(?:은|는|이|가|을|를|과|와|의|도)$", "", name.strip())
-        return not any(n.endswith(w) for n in (name.strip(), bare) for w in self._rules.not_person)
+        # 끝부분만 비교하면 `김현재` 같은 실제 이름을 놓치므로 낱말 전체가 같을 때만 뺀다.
+        bare = re.sub(r"(?<=..)(?:은|는|이|가|을|를|과|와|의|도)$", "", name)
+        return name not in self._rules.not_person and bare not in self._rules.not_person
 
     def _deterministic(self, text: str) -> tuple[list[PiiSpan], list[PiiSpan]]:
         """(형식·문맥으로 확인된 것, Allowlist 를 적용할 후보)"""

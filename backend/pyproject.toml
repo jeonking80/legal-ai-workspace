@@ -15,6 +15,10 @@ dependencies = [
   "pypdfium2>=5.16.0",
   "pypdf>=7.4.2",
   "python-docx>=1.2.0",
+  "onnxruntime>=1.32.0",
+  # 1.x 는 글자 위치(offsets)를 돌려주지 않아 마스킹 구간을 계산할 수 없다.
+  "tokenizers>=0.23,<1",
+  "numpy>=2.5.5",
 ]
 
 [dependency-groups]
@@ -54,5 +58,5 @@ plugins = ["pydantic.mypy"]
 files = ["app"]
 
 [[tool.mypy.overrides]]
-module = ["pypdfium2.*"]
+module = ["pypdfium2.*", "onnxruntime.*"]
 ignore_missing_imports = true

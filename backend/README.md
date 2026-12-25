@@ -39,6 +39,13 @@ TEST_ADMIN_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres u
 - `app/citations/verifier.py`: LLM 이 낸 인용을 기준본과 글자 단위로 대조한다.
 - `app/pii/`: 탐지 엔진, 가명 치환, 검수 중 원본 임시 보관소(메모리, 30분).
 
-이름 탐지용 로컬 NER 모델이 아직 정해지지 않아 `PiiEngine.from_config()` 는 항상
-`PiiEngineUnavailableError` 를 낸다. 모델은 `evals/pii_benchmark.json` 으로 비교해 확정한다
-(기준: 재현율 98% 이상, 정밀도 90% 이상).
+이름·주소 문맥은 로컬 NER 모델이 맡는다. 모델 파일(약 15MB)은 저장소에 넣지 않으므로 처음 한 번
+받아야 한다. 버전과 SHA-256 은 `config/pii_rules.yaml` 에 고정되어 있다.
+
+```bash
+uv run python -m app.pii.model_files
+```
+
+파일이 없거나 해시가 다르면 `PiiEngineUnavailableError` 로 문서 접수를 막고, 모델이 필요한 테스트는
+건너뛴다고 표시한다. 모델·규칙을 바꾸면 `evals/pii_benchmark.json` 기준(재현율 98%, 정밀도 90%)을
+다시 확인한다.
