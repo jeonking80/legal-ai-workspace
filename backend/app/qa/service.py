@@ -154,12 +154,31 @@ def answer_request(
     )
 
 
-def mask_question(question: str, spans: Sequence[PiiSpan]) -> str:
+def mask_question(question: str, spans: Sequence[PiiSpan], label: str = "질문") -> str:
     """질문의 가명은 `[질문:인물A]` 로 적어 올린 문서의 `[인물A]` 와 섞이지 않게 한다."""
     marker = "\ue000"  # 질문에 원래 있던 대괄호 표기는 그대로 둔다
     protected = question.replace("[", marker)
     masked = mask(protected, spans).text
-    return re.sub(r"\[([가-힣]+(?:[A-Z]+|\d+))\]", r"[질문:\1]", masked).replace(marker, "[")
+    return re.sub(r"\[([가-힣]+(?:[A-Z]+|\d+))\]", rf"[{label}:\1]", masked).replace(marker, "[")
+
+
+async def prepare_text(
+    pii: PiiEngine, text: str, confirmed: Sequence[PiiSpan] | None, label: str = "질문"
+) -> str:
+    """confirmed=None: 자동 탐지 0건일 때만 통과. 목록이 오면 사용자가 확인한 구간을 가린다.
+
+    구간 위치는 normalize() 를 거친 글 기준이다.
+    """
+    text = normalize(text)
+    if confirmed is None:
+        if await asyncio.to_thread(pii.detect, text):
+            raise PiiConfirmationRequiredError(
+                f"{label}에 개인정보로 보이는 내용이 있습니다. 가릴 부분을 확인해 주세요"
+            )
+        confirmed = []
+    masked = mask_question(text, confirmed, label)
+    reject_unmasked(masked)
+    return masked
 
 
 class QaService:
@@ -169,24 +188,6 @@ class QaService:
         self._engine = engine
         self.retriever = retriever
         self._gateway = gateway
-
-    async def prepare_question(
-        self, pii: PiiEngine, question: str, confirmed: Sequence[PiiSpan] | None
-    ) -> str:
-        """confirmed=None: 자동 탐지 0건일 때만 통과. 목록이 오면 사용자가 확인한 구간을 가린다.
-
-        구간 위치는 normalize() 를 거친 질문 기준이다.
-        """
-        question = normalize(question)
-        if confirmed is None:
-            if await asyncio.to_thread(pii.detect, question):
-                raise PiiConfirmationRequiredError(
-                    "질문에 개인정보로 보이는 내용이 있습니다. 가릴 부분을 확인해 주세요"
-                )
-            confirmed = []
-        masked = mask_question(question, confirmed)
-        reject_unmasked(masked)
-        return masked
 
     async def ask(
         self,

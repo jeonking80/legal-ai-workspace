@@ -8,13 +8,14 @@ from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from starlette.datastructures import UploadFile
 
-from app.api.deps import SESSION_COOKIE, ServicesDep, UserDep, WorkerDep
+from app.agents.drafts import PSEUDONYM_NOTICE, DraftType
+from app.api.deps import SESSION_COOKIE, ReviewerDep, ServicesDep, UserDep, WorkerDep
 from app.core import auth
 from app.core.errors import AppError
 from app.ingestion.documents import UploadType
 from app.ingestion.parsers import MAX_FILE_BYTES, FileTooLargeError, normalize
 from app.pii.engine import PiiKind, PiiSpan
-from app.qa.service import MAX_QUESTION_CHARS, QaResult
+from app.qa.service import MAX_QUESTION_CHARS, QaResult, prepare_text
 
 router = APIRouter(prefix="/api")
 # 멀티파트 경계·헤더 여유분
@@ -176,8 +177,118 @@ async def check_pii(body: QuestionBody, _: WorkerDep, svc: ServicesDep) -> dict[
 async def ask(body: AskBody, user: WorkerDep, svc: ServicesDep) -> QaResult:
     pii = await asyncio.to_thread(svc.pii)
     confirmed = None if body.pii_spans is None else [s.to_span() for s in body.pii_spans]
-    question = await svc.qa.prepare_question(pii, body.question, confirmed)
+    question = await prepare_text(pii, body.question, confirmed)
     return await svc.qa.ask(user, question, body.document_ids, body.session_id)
+
+
+# ── 서면 초안 ────────────────────────────────────────────────────────────────
+
+Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+Facts = Annotated[
+    str,
+    BeforeValidator(lambda v: normalize(v) if isinstance(v, str) else v),
+    Field(min_length=10, max_length=10_000),
+]
+
+
+class DraftBody(_Body):
+    doc_type: DraftType
+    facts: Facts
+    document_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
+
+
+@router.post("/drafts")
+async def create_draft(body: DraftBody, user: WorkerDep, svc: ServicesDep) -> dict[str, Any]:
+    def detect() -> list[PiiSpan]:
+        return svc.pii().detect(body.facts)
+
+    spans = await asyncio.to_thread(detect)
+    session = await svc.drafts.create(user, body.doc_type, body.facts, spans, body.document_ids)
+    return {"draft_id": session.id, "facts": session.original_text, "spans": _spans(spans)}
+
+
+class DraftSpansBody(_Body):
+    spans: list[SpanModel] = Field(max_length=1_000)
+
+
+@router.post("/drafts/{draft_id}/preview")
+async def preview_draft(
+    draft_id: uuid.UUID, body: DraftSpansBody, user: WorkerDep, svc: ServicesDep
+) -> dict[str, Any]:
+    return await svc.drafts.preview(user, draft_id, [s.to_span() for s in body.spans])
+
+
+class ConfirmDraftBody(DraftSpansBody):
+    # preview 가 돌려준 값. 매칭할 때 본 글과 확정하는 글이 같은지 확인한다.
+    facts_sha256: Sha256
+    # {출처: {문서 가명: 케이스 별칭}}. 인물은 모두, 그 밖은 합칠 것만 보낸다.
+    aliases: dict[str, dict[str, str]] = Field(default_factory=dict, max_length=6)
+
+
+@router.post("/drafts/{draft_id}/confirm-pii-and-binding", status_code=201)
+async def confirm_draft(
+    draft_id: uuid.UUID, body: ConfirmDraftBody, user: WorkerDep, svc: ServicesDep
+) -> dict[str, uuid.UUID]:
+    spans = [s.to_span() for s in body.spans]
+    await svc.drafts.confirm(user, draft_id, spans, body.facts_sha256, body.aliases)
+    return {"draft_id": draft_id}
+
+
+@router.get("/drafts")
+async def list_drafts(user: UserDep, svc: ServicesDep) -> list[dict[str, Any]]:
+    return await svc.drafts.list_visible(user)
+
+
+@router.get("/drafts/{draft_id}")
+async def get_draft(draft_id: uuid.UUID, user: UserDep, svc: ServicesDep) -> dict[str, Any]:
+    return await svc.drafts.get(user, draft_id)
+
+
+@router.get("/reviewers")
+async def reviewers(user: WorkerDep, svc: ServicesDep) -> list[dict[str, Any]]:
+    return await svc.drafts.reviewers(user)
+
+
+class AssignBody(_Body):
+    reviewer_id: uuid.UUID
+
+
+@router.post("/drafts/{draft_id}/assign-reviewer", status_code=204)
+async def assign_reviewer(
+    draft_id: uuid.UUID, body: AssignBody, user: WorkerDep, svc: ServicesDep
+) -> None:
+    await svc.drafts.assign_reviewer(user, draft_id, body.reviewer_id)
+
+
+class ApproveBody(_Body):
+    expected_content_sha256: Sha256
+
+
+@router.post("/drafts/{draft_id}/approve")
+async def approve_draft(
+    draft_id: uuid.UUID, body: ApproveBody, user: UserDep, svc: ServicesDep
+) -> dict[str, str]:
+    await svc.drafts.approve(user, draft_id, body.expected_content_sha256)
+    return {"status": "APPROVED", "pseudonym_notice": PSEUDONYM_NOTICE}
+
+
+class RejectBody(_Body):
+    feedback: Annotated[
+        str,
+        BeforeValidator(lambda v: normalize(v) if isinstance(v, str) else v),
+        Field(min_length=2, max_length=2_000),
+    ]
+    pii_spans: list[SpanModel] | None = Field(default=None, max_length=200)
+
+
+@router.post("/drafts/{draft_id}/reject", status_code=204)
+async def reject_draft(
+    draft_id: uuid.UUID, body: RejectBody, user: ReviewerDep, svc: ServicesDep
+) -> None:
+    pii = await asyncio.to_thread(svc.pii)
+    confirmed = None if body.pii_spans is None else [s.to_span() for s in body.pii_spans]
+    feedback = await prepare_text(pii, body.feedback, confirmed, "의견")
+    await svc.drafts.reject(user, draft_id, feedback)
 
 
 # ── 예산 ─────────────────────────────────────────────────────────────────────

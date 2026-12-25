@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.agents.drafts import DraftService
 from app.api.deps import SESSION_COOKIE, Services
 from app.core.auth import create_user
 from app.core.config import REPO_ROOT, Settings
@@ -185,12 +186,14 @@ async def api(owner: AsyncEngine, runtime: AsyncEngine, tmp_path: Path) -> Async
         update={"min_cosine": 0.99, "min_keyword_coverage": 0.3}
     )
     provider = AnswerProvider()
+    store = EphemeralReviewStore()
     app = create_app()
     svc = Services(
         settings=Settings(),
         engine=runtime,
         breaker=breaker(runtime),
-        documents=DocumentService(runtime, EphemeralReviewStore(), indexer),
+        documents=DocumentService(runtime, store, indexer),
+        drafts=DraftService(runtime, store),
         qa=QaService(
             runtime, HybridRetriever(config, embedder, TOKENIZER), gateway(runtime, provider)
         ),

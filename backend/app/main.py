@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import create_async_engine
 from starlette.formparsers import MultiPartParser
 
+from app.agents.drafts import DraftService
 from app.api.deps import Services
 from app.api.routes import MAX_REQUEST_BYTES, router
 from app.core.config import Settings
@@ -76,7 +77,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         E5Embedding.from_config, config.embedding, settings.models_dir
     )
     tokenizer = await asyncio.to_thread(KeywordTokenizer)
-    documents = DocumentService(engine, EphemeralReviewStore(), Indexer(embedder, tokenizer))
+    store = EphemeralReviewStore()
+    documents = DocumentService(engine, store, Indexer(embedder, tokenizer))
     app.state.services = Services(
         settings=settings,
         engine=engine,
@@ -84,6 +86,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             engine, tz=settings.tz, ttl_seconds=settings.reservation_ttl_seconds
         ),
         documents=documents,
+        drafts=DraftService(engine, store),
         qa=QaService(
             engine, HybridRetriever(config, embedder, tokenizer), build_gateway(settings, engine)
         ),

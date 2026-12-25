@@ -7,6 +7,7 @@ from typing import Annotated, cast
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.agents.drafts import DraftService
 from app.core.auth import CurrentUser, ForbiddenError, resolve
 from app.core.config import Settings
 from app.ingestion.documents import DocumentService
@@ -24,6 +25,7 @@ class Services:
     breaker: BudgetCircuitBreaker
     documents: DocumentService
     qa: QaService
+    drafts: DraftService
     # 모델을 못 불러오면 PiiEngineUnavailableError(503). 로그인·열람은 계속 된다.
     pii: Callable[[], PiiEngine]
 
@@ -53,3 +55,4 @@ def require_role(*roles: str) -> Callable[[CurrentUser], Awaitable[CurrentUser]]
 
 # 문서 등록·질의는 실무자와 검토자만 한다(관리자는 감사·설정 담당).
 WorkerDep = Annotated[CurrentUser, Depends(require_role("practitioner", "reviewer"))]
+ReviewerDep = Annotated[CurrentUser, Depends(require_role("reviewer"))]

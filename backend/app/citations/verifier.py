@@ -224,7 +224,7 @@ class CitationVerifier:
             ]
             if not inner:
                 return RejectReason.SPAN_MISMATCH
-            unit = min(inner, key=lambda u: len(u.content))
+            unit = min(inner, key=lambda u: (len(u.content), u.char_start, u.canonical_id))
         haystack, positions = _squash(unit.content)
         found = haystack.index(needle)
         start, end = positions[found], positions[found + len(needle) - 1] + 1

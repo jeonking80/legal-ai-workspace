@@ -370,3 +370,63 @@ class EvalRunItem(Base):
     human_verdict: Mapped[str | None] = mapped_column(Text)
     error_tags: Mapped[list[str]] = mapped_column(JSONB)
     created_at: Mapped[datetime] = _now()
+
+
+class DraftRun(Base):
+    """서면 초안. 사실관계는 검수를 마친 마스킹본만 저장한다."""
+
+    __tablename__ = "draft_runs"
+    __table_args__ = (
+        CheckConstraint("doc_type IN ('notice','review_opinion')", name="ck_draft_doc_type"),
+        CheckConstraint(
+            "status IN ('FACT_STRUCTURING','RETRIEVAL','ISSUE_CHECKLIST','DRAFT_GENERATION',"
+            "'INDEPENDENT_VERIFICATION','PENDING_REVIEWER_APPROVAL','APPROVED','REJECTED',"
+            "'USER_EDITING','PAUSED_BUDGET','FAILED')",
+            name="ck_draft_status",
+        ),
+        CheckConstraint(
+            "(status IN ('PAUSED_BUDGET','FAILED')) = (resume_step IS NOT NULL)",
+            name="ck_draft_resume",
+        ),
+        CheckConstraint("reviewer_id <> author_id", name="ck_draft_self_review"),
+        CheckConstraint(
+            "(status = 'APPROVED') = (approved_at IS NOT NULL) AND (status <> 'APPROVED' OR "
+            "(reviewer_id IS NOT NULL AND final_draft_json IS NOT NULL "
+            "AND verified_content_sha256 IS NOT NULL))",
+            name="ck_draft_approved",
+        ),
+        Index("ix_draft_runs_author", "author_id"),
+        Index("ix_draft_runs_reviewer", "reviewer_id"),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    author_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    doc_type: Mapped[str] = mapped_column(Text)
+    attached_doc_ids: Mapped[list[str]] = mapped_column(JSONB)
+    facts_masked: Mapped[str] = mapped_column(Text)
+    entity_binding_json: Mapped[dict[str, dict[str, str]]] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(Text)
+    resume_step: Mapped[str | None] = mapped_column(Text)
+    verified_content_sha256: Mapped[str | None] = mapped_column(CHAR(64))
+    reviewer_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    reviewer_feedback_masked: Mapped[str | None] = mapped_column(Text)
+    final_draft_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+
+
+class DraftStep(Base):
+    """단계별 입력·결과 기록(추가 전용)."""
+
+    __tablename__ = "draft_steps"
+    __table_args__ = (
+        Index("uq_draft_steps", "draft_run_id", "step_name", "attempt_no", unique=True),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    draft_run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("draft_runs.id"))
+    step_name: Mapped[str] = mapped_column(Text)
+    attempt_no: Mapped[int] = mapped_column(Integer)
+    input_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    output_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    citation_report: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime] = _now()

@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from app.core.audit import write_audit
 from app.core.auth import CurrentUser, ForbiddenError
 from app.core.errors import AppError
-from app.db.models import CitationUnitRow, Document
+from app.db.models import CitationUnitRow, Document, DraftRun
 from app.ingestion.parsers import normalize, parse_file
 from app.pii.engine import PiiEngine, PiiSpan, mask
 from app.pii.patterns import scan_kinds
@@ -168,16 +168,17 @@ class DocumentService:
             if row is None:
                 raise DocumentNotFoundError("문서를 찾을 수 없습니다")
             if not row.is_public_corpus and row.uploaded_by != user.id:
-                if user.role != "admin":
+                if user.role == "admin":
+                    await write_audit(
+                        conn,
+                        "ADMIN_UPLOADED_DOC_VIEWED",
+                        actor_role=user.role,
+                        actor_id=user.id,
+                        target_type="document",
+                        target_id=str(document_id),
+                    )
+                elif not await _reviews(conn, user, document_id):
                     raise ForbiddenError("이 문서를 볼 권한이 없습니다")
-                await write_audit(
-                    conn,
-                    "ADMIN_UPLOADED_DOC_VIEWED",
-                    actor_role=user.role,
-                    actor_id=user.id,
-                    target_type="document",
-                    target_id=str(document_id),
-                )
             units = await conn.execute(
                 select(
                     CitationUnitRow.id,
@@ -203,6 +204,21 @@ class DocumentService:
                 "citation_units": [dict(u) for u in units.mappings()],
                 "pseudonym_hints": [] if row.is_public_corpus else token_hints(row.masked_text),
             }
+
+
+async def _reviews(conn: AsyncConnection, user: CurrentUser, document_id: uuid.UUID) -> bool:
+    """이 문서가 첨부된 초안의 배정 검토자인가. 열람만 되고 질의·첨부에는 쓸 수 없다."""
+    if user.role != "reviewer":
+        return False
+    found = await conn.scalar(
+        select(DraftRun.id)
+        .where(
+            DraftRun.reviewer_id == user.id,
+            DraftRun.attached_doc_ids.contains([str(document_id)]),
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 async def check_selectable(

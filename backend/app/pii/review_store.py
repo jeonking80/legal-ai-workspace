@@ -10,6 +10,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from app.core.errors import AppError
 from app.pii.engine import PiiSpan
@@ -45,6 +46,9 @@ class ReviewSession:
     original_title: str = field(repr=False)
     text_spans: list[PiiSpan] = field(repr=False)
     title_spans: list[PiiSpan] = field(repr=False)
+    # 문서 검수와 초안 사실관계 검수를 서로 바꿔 확정하지 못하게 한다.
+    purpose: str = "document"
+    context: Any = None
     id: uuid.UUID = field(default_factory=uuid.uuid4)
     finalizing: bool = False
     purge_pending: bool = False
@@ -70,6 +74,8 @@ class EphemeralReviewStore:
         title: str,
         text_spans: list[PiiSpan],
         title_spans: list[PiiSpan],
+        purpose: str = "document",
+        context: Any = None,
     ) -> ReviewSession:
         # 만료분은 여기서 지우지 않는다. 폐기 감사 로그를 남기는 청소 작업만 지운다.
         if len(self._sessions) >= self._max:
@@ -81,15 +87,20 @@ class EphemeralReviewStore:
             original_title=title,
             text_spans=text_spans,
             title_spans=title_spans,
+            purpose=purpose,
+            context=context,
         )
         self._sessions[session.id] = session
         return session
 
-    def get(self, session_id: uuid.UUID, owner_id: uuid.UUID) -> ReviewSession:
+    def get(
+        self, session_id: uuid.UUID, owner_id: uuid.UUID, purpose: str = "document"
+    ) -> ReviewSession:
         session = self._sessions.get(session_id)
         if (
             session is None
             or session.owner_id != owner_id
+            or session.purpose != purpose
             or session.purge_pending
             or session.expires_at <= self._clock()
         ):
@@ -104,12 +115,13 @@ class EphemeralReviewStore:
         session_id: uuid.UUID,
         owner_id: uuid.UUID,
         commit: Callable[[ReviewSession], Awaitable[T]],
+        purpose: str = "document",
     ) -> T:
         """마스킹본·감사 로그를 커밋한 뒤에만 원본을 지운다.
 
         commit 은 DB 커밋까지 마치고 반환해야 한다. 실패하면 원본을 남겨 다시 확정할 수 있다.
         """
-        session = self.get(session_id, owner_id)
+        session = self.get(session_id, owner_id, purpose)
         if session.finalizing:
             raise ReviewInProgressError("이미 확정 처리 중입니다")
         session.finalizing = True
