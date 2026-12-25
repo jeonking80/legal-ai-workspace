@@ -14,7 +14,7 @@ export function MaskList({
   spans: PiiSpan[];
   onChange: (spans: PiiSpan[]) => void;
 }) {
-  const [missing, setMissing] = useState(false);
+  const [problem, setProblem] = useState("");
   const groups = groupSpans(text, spans);
 
   function add(event: FormEvent<HTMLFormElement>) {
@@ -22,11 +22,13 @@ export function MaskList({
     const form = event.currentTarget;
     const data = new FormData(form);
     const surface = String(data.get("surface")).trim();
-    const start = surface ? text.indexOf(surface) : -1;
-    setMissing(start < 0);
-    if (start < 0) return;
-    const kind = data.get("kind") as PiiKind;
-    onChange(addEverywhere(text, spans, { start, end: start + surface.length, kind }));
+    if (!surface || !text.includes(surface)) return setProblem("글에서 그 표현을 찾지 못했습니다.");
+    const next = addEverywhere(text, spans, surface, data.get("kind") as PiiKind);
+    if (next.length === spans.length && next.every((s, i) => s === spans[i])) {
+      return setProblem("이미 모두 가려져 있습니다.");
+    }
+    setProblem("");
+    onChange(next);
     form.reset();
   }
 
@@ -58,7 +60,7 @@ export function MaskList({
           name="surface"
           aria-label="직접 가릴 표현"
           placeholder="빠진 표현 직접 입력"
-          onChange={() => setMissing(false)}
+          onChange={() => setProblem("")}
           className="min-w-0 flex-1 rounded-md border border-line bg-paper px-2.5 py-1.5 text-sm"
         />
         <select name="kind" aria-label="유형" className="rounded-md border border-line bg-paper px-2 text-sm">
@@ -70,9 +72,9 @@ export function MaskList({
           추가
         </Button>
       </form>
-      {missing && (
+      {problem && (
         <p role="alert" className="mt-1 text-sm text-stop">
-          글에서 그 표현을 찾지 못했습니다.
+          {problem}
         </p>
       )}
     </div>

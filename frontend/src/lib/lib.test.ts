@@ -4,6 +4,7 @@ import { toGauge } from "./budget.ts";
 import { articleTitle, buildToc, unitLabel } from "./citation.ts";
 import { codePointLength, OffsetMap } from "./offsets.ts";
 import { isSameOrigin } from "./origin.ts";
+import { backendUrl, BodyTooLargeError, readBody } from "./proxy.ts";
 import { addEverywhere, addSpan, cut, groupSpans, trimRange, type PiiSpan } from "./spans.ts";
 
 test("이모지가 있어도 서버 위치와 화면 위치가 맞는다", () => {
@@ -35,8 +36,8 @@ test("겹치는 구간은 새 구간으로 바뀐다", () => {
 test("같은 표현을 모두 가리되 이미 가린 곳은 건드리지 않는다", () => {
   const text = "홍길동과 홍길동산업, 홍길동";
   const existing = [span(5, 10, "주소")];
-  assert.deepEqual(addEverywhere(text, existing, span(0, 3)), [span(0, 3), span(5, 10, "주소"), span(12, 15)]);
-  assert.equal(groupSpans(text, addEverywhere(text, [], span(0, 3)))[0]?.spans.length, 3);
+  assert.deepEqual(addEverywhere(text, existing, "홍길동", "인물"), [span(0, 3), span(5, 10, "주소"), span(12, 15)]);
+  assert.equal(groupSpans(text, addEverywhere(text, [], "홍길동", "인물"))[0]?.spans.length, 3);
 });
 
 test("선택 앞뒤 공백을 뺀다", () => {
@@ -92,12 +93,56 @@ test("예산 게이지는 예약분을 포함하고 더 많이 찬 쪽을 쓴다
   assert.equal(toGauge({ ...base, hard_stop_locked: true }).level, "stopped");
 });
 
+test("가린 범위는 줄어들지 않는다", () => {
+  const text = "홍길동(임대인)과 홍길동 서울";
+  const wide = span(0, 8);
+  assert.deepEqual(addEverywhere(text, [wide], "홍길동", "인물"), [wide, span(10, 13)]);
+  assert.deepEqual(addEverywhere(text, [span(10, 13)], "길동 서울", "주소"), [span(10, 16, "주소")]);
+  assert.deepEqual(addEverywhere(text, [wide], "", "인물"), [wide]);
+});
+
+test("음수 위치는 0으로 본다", () => {
+  for (const text of ["가나", "😀나"]) {
+    assert.equal(new OffsetMap(text).toUtf16(-1), 0);
+    assert.equal(new OffsetMap(text).toCodePoint(-1), 0);
+  }
+});
+
 test("다른 출처와 Origin 없는 변경 요청을 거부한다", () => {
-  const check = (origin: string | null) =>
-    isSameOrigin(new Headers({ host: "127.0.0.1:3000", ...(origin ? { origin } : {}) }));
-  assert.equal(check("http://127.0.0.1:3000"), true);
-  assert.equal(check("http://127.0.0.1:4000"), false);
-  assert.equal(check("http://evil.example"), false);
-  assert.equal(check("null"), false);
-  assert.equal(check(null), false);
+  const check = (origin: string | null, protocol = "http:", publicOrigin?: string) =>
+    isSameOrigin(new Headers({ host: "app.example:3000", ...(origin ? { origin } : {}) }), protocol, publicOrigin);
+  assert.equal(check("http://app.example:3000"), true);
+  assert.equal(check("https://app.example:3000", "https:"), true);
+  for (const bad of ["http://app.example:4000", "http://evil.example", "https://app.example:3000", "ftp://app.example:3000", "null", null]) {
+    assert.equal(check(bad), false, String(bad));
+  }
+  assert.equal(check("http://app.example:3000", "https:"), false);
+  // 앞단 프록시 뒤: 안쪽 접속 주소와 무관하게 공개 주소만 받는다.
+  assert.equal(check("https://law.example", "http:", "https://law.example/"), true);
+  assert.equal(check("http://law.example", "http:", "https://law.example/"), false);
+  assert.equal(check("http://app.example:3000", "http:", "https://law.example"), false);
+});
+
+test("백엔드 주소 끝의 빗금과 무관하게 /api 로만 보낸다", () => {
+  for (const backend of ["http://127.0.0.1:8000", "http://127.0.0.1:8000/"]) {
+    assert.equal(backendUrl("http://app/api/documents?x=1", backend)?.href, "http://127.0.0.1:8000/api/documents?x=1");
+    assert.equal(backendUrl("http://app/openapi.json", backend), null);
+    assert.equal(backendUrl("http://app//evil.example/api/x", backend), null);
+  }
+});
+
+test("본문은 실제 크기로 제한한다", async () => {
+  let sent = 0;
+  const stream = (chunks: number) =>
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent++ < chunks) controller.enqueue(new Uint8Array(10).fill(sent));
+        else controller.close();
+      },
+    });
+  assert.deepEqual([...(await readBody(stream(2), 20))].slice(9, 11), [1, 2]);
+  sent = 0;
+  await assert.rejects(readBody(stream(1000), 25), BodyTooLargeError);
+  assert.ok(sent < 10); // 끝까지 읽지 않고 멈춘다
+  assert.equal((await readBody(null, 10)).byteLength, 0);
 });

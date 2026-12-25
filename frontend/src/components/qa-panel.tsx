@@ -10,6 +10,7 @@ import { codePointLength, OffsetMap } from "@/lib/offsets";
 import type { PiiSpan } from "@/lib/spans";
 
 const MAX_QUESTION = 600;
+const MAX_DOCUMENTS = 10;
 
 const POLARITY = {
   affirmative: "그렇습니다",
@@ -53,6 +54,8 @@ export function QaPanel({
   const session = useRef<string | undefined>(undefined);
 
   const mine = documents.filter((d) => !d.is_public_corpus);
+  const selected = mine.filter((d) => !excluded.has(d.id));
+  const tooMany = selected.length > MAX_DOCUMENTS;
   const length = codePointLength(question.trim());
 
   async function guarded(work: () => Promise<void>) {
@@ -71,7 +74,7 @@ export function QaPanel({
   async function ask(text: string, spans?: PiiSpan[]) {
     const result = await api.ask({
       question: text,
-      document_ids: mine.filter((d) => !excluded.has(d.id)).map((d) => d.id).slice(0, 10),
+      document_ids: selected.map((d) => d.id),
       session_id: session.current,
       pii_spans: spans,
     });
@@ -145,13 +148,18 @@ export function QaPanel({
                 </label>
               ))}
             </div>
+            {tooMany && (
+              <p role="alert" className="text-sm font-semibold text-stop">
+                한 번에 {MAX_DOCUMENTS}개까지 찾아볼 수 있습니다. {selected.length - MAX_DOCUMENTS}개를 빼 주세요.
+              </p>
+            )}
           </fieldset>
         )}
         <div className="mt-2 flex items-center justify-between">
           <span className={`text-sm tabular-nums ${length > MAX_QUESTION ? "font-bold text-stop" : "text-mute"}`}>
             {length}/{MAX_QUESTION}자
           </span>
-          <Button type="submit" disabled={busy || length < 2 || length > MAX_QUESTION}>
+          <Button type="submit" disabled={busy || tooMany || length < 2 || length > MAX_QUESTION}>
             {busy ? "근거를 찾는 중" : "질문하기"}
           </Button>
         </div>
@@ -268,7 +276,10 @@ function Answer({
       {(answer.unverified_claims.length > 0 || answer.rejected_citations.length > 0) && (
         <section aria-label="근거 미확인" className="mt-4 rounded-md border border-[#f0b48a] bg-warn-soft px-4 py-3 text-warn">
           <h4 className="font-bold">근거를 확인하지 못한 내용</h4>
-          <p className="mt-0.5 text-sm">원문과 맞지 않는 인용 {answer.rejected_citations.length}건을 뺐습니다. 답변으로 쓰지 마세요.</p>
+          <p className="mt-0.5 text-sm">
+            {answer.rejected_citations.length > 0 && `원문과 맞지 않는 인용 ${answer.rejected_citations.length}건을 뺐습니다. `}
+            답변으로 쓰지 마세요.
+          </p>
           {answer.unverified_claims.length > 0 && (
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
               {answer.unverified_claims.map((c, i) => (

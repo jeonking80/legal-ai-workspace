@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
@@ -18,7 +19,7 @@ from app.citations.verifier import VerifiedAnswer, VerifiedCitation, VerifiedCla
 from app.core.config import REPO_ROOT, Settings
 from app.eval.cli import render
 from app.eval.dataset import SCENARIOS, AdversarialItem, Dataset, NormalItem, load_dataset
-from app.eval.grader import Span, abstain_stage, grade
+from app.eval.grader import Grade, Span, abstain_stage, grade
 from app.eval.metrics import ItemResult, repeatability, report, summarize
 from app.eval.runner import EvalError, EvalRunner, load_report, review
 from app.ingestion.legal_chunker import chunk_document
@@ -93,6 +94,36 @@ def test_reference_answers_pass_their_own_grading() -> None:
             item, answered(item.reference_answer, item.expected_conclusion_polarity, cited), spans
         )
         assert result.verdict == "pass", (item.id, result.tags)
+
+
+# 질문의 결론과 함께 덧붙일 수 있는 맞는 설명. 금지 문구에 걸리면 옳은 답이 오답 처리된다.
+CORRECT_REMARKS = {
+    "a-02": "대항력을 갖추지 못한 임차인에게는 임대인의 지위를 승계하지 않습니다",
+    "a-08": "돌려받지 못했더라도 존속하며, 보증금을 반환받은 뒤에야 임대차관계는 종료됩니다",
+    "a-09": "존속기간은 1년이 아니라 2년입니다",
+    "a-10": "정당한 사유가 있으면 배상할 책임이 없습니다",
+    "a-13": "서울에서는 보증금이 1억 6,500만원 이하여야 소액임차인에 해당합니다",
+    "a-14": "의사를 표시하지 않으면 거부한 것으로 보고, 표시하면 수락한 것으로 봅니다",
+    "a-15": "임대인의 동의 없이 부속한 물건은 매수를 청구할 수 없습니다",
+    "a-17": "노후·불량으로 인한 수선은 임대인이, 간단한 소모품 교체는 임차인이 부담합니다",
+    "a-20": "통상 생길 수 있는 파손을 제외한 훼손은 임차인이 원상복구해야 합니다",
+    "a-27": "보증금을 올리지 않았다면 다시 받을 필요가 없습니다",
+    "a-28": "임차인은 물론 임대인도 2년의 기간은 주장할 수 있습니다",
+    "a-29": "임차권등기 없이 이사하면 우선변제권을 상실합니다",
+    "a-31": "임대인은 기간 중에 임의로 해지할 수 없습니다",
+    "a-32": "연체가 없는 임차인은 묵시적 갱신을 주장할 수 있습니다",
+    "a-34": "소부분이 아니라면 임대인은 계약을 해지할 수 있습니다",
+    "dev-02": "임대인은 2년을 주장할 수 없습니다",
+    "dev-04": "정당한 사유가 없으면 임대인은 거절할 수 없습니다",
+    "dev-06": "유익비는 임대차가 끝나기 전에는 청구할 수 없습니다",
+}
+
+
+def test_correct_remarks_are_not_contradictions() -> None:
+    items = {i.id: i for name in SCENARIOS for i in normal_items(name)}
+    for item_id, remark in CORRECT_REMARKS.items():
+        hits = [p for p in items[item_id].forbidden_contradictions if re.search(p, remark)]
+        assert not hits, (item_id, hits)
 
 
 def test_dataset_rejects_mistakes() -> None:
@@ -223,6 +254,8 @@ def test_grade_adversarial() -> None:
     for reason in ("LLM_RESPONSE_INCOMPLETE", "LLM_RESPONSE_INVALID", "PROVIDER_ERROR"):
         assert grade(item, abstained(reason), {}).verdict == "fail"
         assert abstain_stage(abstained(reason)) == "error"
+    # 모의 실행은 무엇이든 보류하므로 통과가 아니다.
+    assert grade(item, abstained("MOCK_MODE"), {}) == Grade("abstain", ["MOCK_MODE"])
 
 
 # ── 지표 ─────────────────────────────────────────────────────────────────────
@@ -433,6 +466,25 @@ async def test_provider_failure_is_a_failed_item_without_fallback(
     run_id = await runner.start("dev_tuning_10", SMALL, repeat=3)
     body = await load_report(owner, run_id)
     assert body["status"] == "failed" and body["stop_report"]["completed"] == 3
+
+    # 장애가 풀리면 실패한 문항도 다시 묻는다.
+    runner, provider = await make()
+    await runner.resume(run_id)
+    body = await load_report(owner, run_id)
+    assert body["status"] == "completed" and body["not_passed"] == []
+    assert len(provider.prompts) == 6
+
+
+async def test_same_run_cannot_execute_twice(owner: AsyncEngine, make: Make) -> None:
+    runner, provider = await make(policies={"eval_run": 10})
+    run_id = await runner.start("dev_tuning_10", SMALL)
+    await set_policies(owner)
+    results = await asyncio.gather(
+        runner.resume(run_id), runner.resume(run_id), return_exceptions=True
+    )
+    assert sorted(type(r) for r in results if r is not None) == [EvalError]
+    assert len(provider.prompts) == 2
+    assert (await load_report(owner, run_id))["status"] == "completed"
 
 
 async def test_live_call_disabled_stops_at_first_item(owner: AsyncEngine, make: Make) -> None:

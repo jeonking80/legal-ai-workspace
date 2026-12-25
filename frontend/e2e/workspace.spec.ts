@@ -35,6 +35,8 @@ test("다른 출처의 변경 요청은 프록시가 막는다", async ({ reques
   const forged = await request.post("/api/auth/login", { data: body, headers: { origin: "http://evil.example" } });
   expect(forged.status()).toBe(403);
   expect((await request.post("/api/auth/login", { data: body })).status()).toBe(403);
+  const downgraded = await request.post("/api/auth/login", { data: body, headers: { origin: "https://127.0.0.1:3130" } });
+  expect(downgraded.status()).toBe(403);
 });
 
 test("답변의 인용을 누르면 원문 구절로 이동하고, 미확인 내용은 따로 보인다", async ({ page }) => {
@@ -90,11 +92,20 @@ test("올리기, 직접 가리기, 검수, 내 문서 인용까지 이어진다"
     }
     throw new Error("없음");
   });
-  await page.mouse.move(box.left + 1, box.y);
-  await page.mouse.down();
-  await page.mouse.move(box.right - 1, box.y, { steps: 5 });
-  await page.mouse.up();
-  await page.getByRole("toolbar", { name: "가릴 유형" }).getByRole("button", { name: "인물" }).click();
+  const toolbar = page.getByRole("toolbar", { name: "가릴 유형" });
+  const drag = async () => {
+    await page.mouse.move(box.left + 1, box.y);
+    await page.mouse.down();
+    await page.mouse.move(box.right - 1, box.y, { steps: 5 });
+    await page.mouse.up();
+    await expect(toolbar).toBeVisible();
+  };
+  await drag();
+  await page.keyboard.press("Escape");
+  await expect(toolbar).toHaveCount(0);
+  await page.mouse.click(box.left, box.y + 200); // 남은 선택을 푼다
+  await drag();
+  await toolbar.getByRole("button", { name: "인물" }).click();
   await expect(original.locator("mark", { hasText: "푸른고래" })).toHaveCount(2);
 
   const done = page.getByRole("button", { name: "검수 완료" });

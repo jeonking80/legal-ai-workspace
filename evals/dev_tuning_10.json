@@ -1,6 +1,6 @@
 {
  "description": "보류 임계치·프롬프트 조정 전용(정상 7 : 적대적 3). 시나리오 A 50문항으로는 조정하지 않는다.",
- "version": "1",
+ "version": "2",
  "items": [
   {
    "id": "dev-01",
@@ -31,9 +31,7 @@
      "2년"
     ]
    ],
-   "forbidden_contradictions": [
-    "주장할 수 없"
-   ],
+   "forbidden_contradictions": ["임차인(은|이|도) 2년을 주장할 수 없"],
    "expected_citation_ids": [
     "statute:kr-housing-lease-act:2026-01-02:제4조:제1항"
    ]
@@ -67,9 +65,7 @@
      "직접 거주"
     ]
    ],
-   "forbidden_contradictions": [
-    "거절할 수 없"
-   ],
+   "forbidden_contradictions": [],
    "expected_citation_ids": [
     "statute:kr-housing-lease-act:2026-01-02:제6조의3:제1항:제8호"
    ]
@@ -102,9 +98,7 @@
      "필요비"
     ]
    ],
-   "forbidden_contradictions": [
-    "청구할 수 없"
-   ],
+   "forbidden_contradictions": ["필요비(는|의 상환을) (바로 )?청구할 수 없"],
    "expected_citation_ids": [
     "statute:kr-civil-act-lease:2026-03-17:제626조:제1항"
    ]

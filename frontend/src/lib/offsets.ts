@@ -27,12 +27,14 @@ export class OffsetMap {
     this.#starts = starts;
   }
 
-  toUtf16(codePoint: number): number {
+  toUtf16(value: number): number {
+    const codePoint = Math.max(0, value);
     if (!this.#starts) return Math.min(codePoint, this.#length);
     return this.#starts[Math.min(codePoint, this.#starts.length - 1)] ?? 0;
   }
 
-  toCodePoint(utf16: number): number {
+  toCodePoint(value: number): number {
+    const utf16 = Math.max(0, value);
     if (!this.#starts) return Math.min(utf16, this.#length);
     let low = 0;
     let high = this.#starts.length - 1;

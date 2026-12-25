@@ -13,13 +13,22 @@ export function addSpan(spans: readonly PiiSpan[], added: PiiSpan): PiiSpan[] {
   );
 }
 
-/** 고른 글자와 같은 표현을 글 전체에서 가린다. 이미 가린 구간과 겹치는 곳은 그대로 둔다. */
-export function addEverywhere(text: string, spans: readonly PiiSpan[], picked: PiiSpan): PiiSpan[] {
-  const surface = text.slice(picked.start, picked.end);
-  let result = addSpan(spans, picked);
+/**
+ * 같은 표현을 글 전체에서 가린다. 이미 가린 범위는 절대 줄이지 않는다.
+ * 기존 구간 안에 든 표현은 그대로 두고, 걸쳐 있으면 둘을 합친 구간으로 넓힌다.
+ */
+export function addEverywhere(text: string, spans: readonly PiiSpan[], surface: string, kind: PiiKind): PiiSpan[] {
+  let result = [...spans];
+  if (!surface) return result;
   for (let at = text.indexOf(surface); at >= 0; at = text.indexOf(surface, at + surface.length)) {
-    const span = { start: at, end: at + surface.length, kind: picked.kind };
-    if (result.every((s) => s.end <= span.start || span.end <= s.start)) result = addSpan(result, span);
+    const end = at + surface.length;
+    if (result.some((s) => s.start <= at && end <= s.end)) continue;
+    const touching = result.filter((s) => s.start < end && at < s.end);
+    result = addSpan(result, {
+      start: Math.min(at, ...touching.map((s) => s.start)),
+      end: Math.max(end, ...touching.map((s) => s.end)),
+      kind,
+    });
   }
   return result;
 }

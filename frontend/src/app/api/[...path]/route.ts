@@ -1,6 +1,7 @@
 // 브라우저는 이 서버하고만 통신한다. 세션 쿠키가 같은 출처에만 머물고,
 // 다른 사이트에서 보낸 변경 요청은 백엔드에 닿기 전에 거부한다.
 import { isSameOrigin } from "@/lib/origin.ts";
+import { backendUrl, BodyTooLargeError, readBody } from "@/lib/proxy.ts";
 
 export const dynamic = "force-dynamic";
 
@@ -14,30 +15,40 @@ function refuse(status: number, code: string, message: string): Response {
   return Response.json({ code, message }, { status });
 }
 
+function tooLarge(): Response {
+  return refuse(413, "FILE_TOO_LARGE", "파일은 20MB 까지 올릴 수 있습니다");
+}
+
 async function forward(request: Request): Promise<Response> {
   const mutating = request.method !== "GET";
-  if (mutating && !isSameOrigin(request.headers)) {
+  if (mutating && !isSameOrigin(request.headers, new URL(request.url).protocol, process.env.PUBLIC_ORIGIN)) {
     return refuse(403, "CROSS_ORIGIN_BLOCKED", "다른 사이트에서 보낸 요청은 처리하지 않습니다");
   }
-  let body: ArrayBuffer | undefined;
+  let body: Uint8Array<ArrayBuffer> | undefined;
   if (mutating) {
-    const length = Number(request.headers.get("content-length") ?? NaN);
-    if (length > MAX_BODY_BYTES) {
-      return refuse(413, "FILE_TOO_LARGE", "파일은 20MB 까지 올릴 수 있습니다");
+    const length = request.headers.get("content-length");
+    if (length !== null && !/^\d+$/.test(length)) {
+      return refuse(400, "INVALID_LENGTH", "본문 길이가 올바르지 않습니다");
     }
-    // 원본을 디스크에 쓰지 않도록 메모리로만 넘긴다. 길이를 모르는 요청은 받지 않는다.
-    if (Number.isNaN(length)) return refuse(411, "LENGTH_REQUIRED", "본문 길이가 필요합니다");
-    body = await request.arrayBuffer();
+    if (Number(length ?? 0) > MAX_BODY_BYTES) return tooLarge();
+    try {
+      // 길이를 밝히지 않은 요청(HTTP/2·앞단 프록시)도 받는다. 백엔드에는 fetch 가 실제 길이를 적어 보낸다.
+      body = await readBody(request.body, MAX_BODY_BYTES);
+    } catch (e) {
+      if (e instanceof BodyTooLargeError) return tooLarge();
+      throw e;
+    }
   }
   const headers = new Headers();
   for (const name of REQUEST_HEADERS) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
-  const url = new URL(request.url);
+  const url = backendUrl(request.url, BACKEND);
+  if (!url) return refuse(404, "NOT_FOUND", "없는 주소입니다");
   let upstream: Response;
   try {
-    upstream = await fetch(BACKEND + url.pathname + url.search, {
+    upstream = await fetch(url, {
       method: request.method,
       headers,
       body,

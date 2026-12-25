@@ -77,7 +77,7 @@ uv run python -m app.pii.benchmark   # 회귀용(benchmark)과 확인용(holdout
 
 `evals/scenario_a_50.json` 은 시나리오 A 50문항(정상 35, 적대적 15)이다. 모범 답안과 채점 기준은 아직
 사람이 검수하지 않았다(`human_reviewed: false`). 검수 전 점수는 참고값으로만 쓴다.
-튜닝에는 `dev_tuning_10` 만 쓰고 나머지 40문항은 확인용으로 남긴다.
+튜닝에는 이와 겹치지 않는 `dev_tuning_10` 만 쓰고 시나리오 A 50문항 전체는 확인용으로 남긴다.
 
 ```bash
 uv run python -m app.cli eval estimate --help   # LLM 을 부르지 않고 호출 수·토큰·비용 상한 계산
@@ -92,4 +92,6 @@ uv run python -m app.cli eval review --help     # 사람 판정 기록
 
 - 형식상 실패(응답 잘림·형식 오류·공급자 오류)로 생긴 보류는 통과로 세지 않는다.
 - 인용은 ID 가 아니라 인용한 구절의 위치가 기대한 조항 안에 있는지로 판정한다.
+- `eval resume` 은 공급자 장애로 답을 받지 못한 문항도 다시 묻는다. 같은 실행을 동시에 두 번 돌릴 수 없다.
+- 금지 표현에는 맞는 부연 설명이 걸리지 않을 문구만 적는다. 예/아니요 결론은 극성으로 판정한다.
 - 정답 인용 ID 가 색인에 없으면 실행하지 않는다.

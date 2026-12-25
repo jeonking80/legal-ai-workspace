@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
-import { addEverywhere, cut, PII_KINDS, trimRange, type PiiKind, type PiiSpan } from "@/lib/spans";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { addEverywhere, addSpan, cut, PII_KINDS, trimRange, type PiiKind, type PiiSpan } from "@/lib/spans";
 
 interface Pick {
   start: number;
@@ -26,6 +26,31 @@ export function MaskableText({
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [pick, setPick] = useState<Pick | null>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
+  const open = pick !== null;
+
+  // 유형 선택 줄은 화면에 고정되므로 글이 움직이거나 다른 곳을 누르면 닫는다.
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setPick(null);
+    const onPointer = (event: PointerEvent) => {
+      if (!toolbar.current?.contains(event.target as Node)) close();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault(); // 바깥의 확인 창까지 닫히지 않게 한다
+      close();
+    };
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
   const pieces = useMemo(() => cut(text, spans), [text, spans]);
 
   function readSelection() {
@@ -51,7 +76,9 @@ export function MaskableText({
 
   function choose(kind: PiiKind) {
     if (!pick) return;
-    onChange(addEverywhere(text, spans, { start: pick.start, end: pick.end, kind }));
+    // 끌어서 고른 곳은 사용자가 범위를 다시 정한 것이므로 겹친 구간을 바꾼다.
+    const picked = addSpan(spans, { start: pick.start, end: pick.end, kind });
+    onChange(addEverywhere(text, picked, text.slice(pick.start, pick.end), kind));
     window.getSelection()?.removeAllRanges();
     setPick(null);
   }
@@ -82,6 +109,7 @@ export function MaskableText({
       </div>
       {pick && (
         <div
+          ref={toolbar}
           role="toolbar"
           aria-label="가릴 유형"
           style={{ left: pick.x, top: pick.y }}

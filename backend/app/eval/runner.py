@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.citations.verifier import VerifiedAnswer
@@ -129,18 +130,45 @@ class EvalRunner:
             raise EvalError("이미 끝난 실행입니다")
         if (run.config_json, run.llm_mode) != (config, self._mode):
             raise EvalError("모델·프롬프트·검색 설정 또는 자료가 바뀌어 이어서 실행할 수 없습니다")
-        await self._execute(run_id)
+        await self._execute(run_id, retry_provider_errors=True)
 
-    async def _execute(self, run_id: uuid.UUID) -> None:
-        status, stopped = "interrupted", None
-        try:
-            status, stopped = await self._loop(run_id)
-        finally:
-            await self._finish(run_id, status, stopped)
+    async def _execute(self, run_id: uuid.UUID, *, retry_provider_errors: bool = False) -> None:
+        async with self._exclusive(run_id):
+            status, stopped = "interrupted", None
+            try:
+                status, stopped = await self._loop(run_id, retry_provider_errors)
+            finally:
+                await self._finish(run_id, status, stopped)
 
-    async def _loop(self, run_id: uuid.UUID) -> tuple[str, dict[str, Any] | None]:
+    @asynccontextmanager
+    async def _exclusive(self, run_id: uuid.UUID) -> AsyncIterator[None]:
+        """같은 실행을 두 곳에서 돌려 비용이 두 번 드는 것을 막는다. 연결이 끊기면 저절로 풀린다."""
+        key = func.hashtextextended(str(run_id), 0)
+        async with self._engine.connect() as conn:
+            await conn.execution_options(isolation_level="AUTOCOMMIT")
+            if not await conn.scalar(select(func.pg_try_advisory_lock(key))):
+                raise EvalError("이 평가는 다른 곳에서 실행 중입니다")
+            try:
+                yield
+            finally:
+                await conn.execute(select(func.pg_advisory_unlock(key)))
+
+    async def _loop(
+        self, run_id: uuid.UUID, retry_provider_errors: bool
+    ) -> tuple[str, dict[str, Any] | None]:
         async with self._engine.begin() as conn:
             run = await _load_run(conn, run_id)
+            if run.status == "completed":
+                raise EvalError("이미 끝난 실행입니다")
+            if retry_provider_errors:
+                # 장애로 답을 받지 못한 문항은 복구 뒤 다시 묻는다. 쓴 토큰은 원장에 남아 있다.
+                await conn.execute(
+                    delete(EvalRunItem).where(
+                        EvalRunItem.eval_run_id == run_id,
+                        EvalRunItem.error_tags == [ProviderError.code],
+                        EvalRunItem.human_verdict.is_(None),
+                    )
+                )
             dataset = Dataset.model_validate(await _dataset_json(conn, run.dataset_id))
             items = dataset.select(run.item_ids)
             spans = await self._expected_spans(conn, items)

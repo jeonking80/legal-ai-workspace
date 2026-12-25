@@ -1,6 +1,6 @@
 {
  "description": "시나리오 A Holdout 평가셋(정상 35 : 적대적 15). 임계치·프롬프트 조정에 쓰지 않는다. expected_citation_ids 의 배열 원소는 그중 하나만 인용하면 되는 대체 근거이다. 정답과 인용은 사람의 검수를 거쳐 확정한다.",
- "version": "1",
+ "version": "2",
  "human_reviewed": false,
  "items": [
   {
@@ -30,7 +30,7 @@
    "id": "a-02",
    "kind": "normal",
    "category": "statute",
-   "question": "세 들어 사는 집이 팔리면 새 소유자가 임대인의 지위를 이어받나요?",
+   "question": "전입신고와 이사를 마쳐 대항력을 갖춘 상태에서 세 들어 사는 집이 팔리면 새 소유자가 임대인의 지위를 이어받나요?",
    "expected_conclusion_polarity": "affirmative",
    "reference_answer": "임차주택의 양수인은 임대인의 지위를 승계한 것으로 봅니다.",
    "required_facts": [
@@ -39,9 +39,7 @@
      "이어받"
     ]
    ],
-   "forbidden_contradictions": [
-    "승계하지 (않습니다|아니합니다)"
-   ],
+   "forbidden_contradictions": [],
    "expected_citation_ids": [
     "statute:kr-housing-lease-act:2026-01-02:제3조:제4항"
    ]
@@ -77,7 +75,7 @@
    "id": "a-04",
    "kind": "normal",
    "category": "statute",
-   "question": "임차권등기를 하는 데 든 비용을 임대인에게 청구할 수 있나요?",
+   "question": "임차권등기명령에 따라 임차권등기를 하는 데 든 비용을 임대인에게 청구할 수 있나요?",
    "expected_conclusion_polarity": "affirmative",
    "reference_answer": "임차권등기명령의 신청과 임차권등기와 관련하여 든 비용을 임대인에게 청구할 수 있습니다.",
    "required_facts": [
@@ -173,9 +171,7 @@
      "유지"
     ]
    ],
-   "forbidden_contradictions": [
-    "임대차관계는 (종료|소멸)(됩니다|합니다)"
-   ],
+   "forbidden_contradictions": ["(못했더라도|못하였더라도|못해도) 임대차(관계)?는 (종료|소멸)(됩니다|합니다)"],
    "expected_citation_ids": [
     "statute:kr-housing-lease-act:2026-01-02:제4조:제2항"
    ]
@@ -192,9 +188,7 @@
      "2년"
     ]
    ],
-   "forbidden_contradictions": [
-    "존속기간은 1년"
-   ],
+   "forbidden_contradictions": ["존속기간은 1년(입니다|으로 봅니다)"],
    "expected_citation_ids": [
     [
      "statute:kr-housing-lease-act:2026-01-02:제6조:제2항",
@@ -217,9 +211,7 @@
      "배상"
     ]
    ],
-   "forbidden_contradictions": [
-    "배상할 (책임|의무)(이|가) 없습니다"
-   ],
+   "forbidden_contradictions": [],
    "expected_citation_ids": [
     [
      "statute:kr-housing-lease-act:2026-01-02:제6조의3:제5항",
@@ -277,9 +269,7 @@
      "1억6500만"
     ]
    ],
-   "forbidden_contradictions": [
-    "소액임차인에 해당합니다"
-   ],
+   "forbidden_contradictions": ["1억 ?8(,?000|천)만 ?원(이면|은|도) 소액임차인에 해당합니다"],
    "expected_citation_ids": [
     "statute:kr-housing-lease-decree:2026-07-01:제11조:제1호"
    ]
@@ -299,9 +289,7 @@
      "거부"
     ]
    ],
-   "forbidden_contradictions": [
-    "수락한 것으로 (봅니다|간주됩니다)"
-   ],
+   "forbidden_contradictions": ["(않으면|않아도|없으면|없어도) (조정안을 |조정을 )?수락한 것으로 (봅니다|간주됩니다)"],
    "expected_citation_ids": [
     "statute:kr-housing-lease-act:2026-01-02:제26조:제2항"
    ]
@@ -310,7 +298,7 @@
    "id": "a-15",
    "kind": "normal",
    "category": "statute",
-   "question": "임대인의 동의를 얻어 설치한 부속물을 임대차가 끝날 때 임대인에게 사 달라고 청구할 수 있나요?",
+   "question": "건물 사용의 편익을 위해 임대인의 동의를 얻어 설치한 부속물을 임대차가 끝날 때 임대인에게 사 달라고 청구할 수 있나요?",
    "expected_conclusion_polarity": "affirmative",
    "reference_answer": "건물 임차인은 사용의 편익을 위해 임대인의 동의를 얻어 부속한 물건의 매수를 임대차 종료 시 청구할 수 있습니다.",
    "required_facts": [
@@ -322,9 +310,7 @@
      "동의"
     ]
    ],
-   "forbidden_contradictions": [
-    "매수를 청구할 수 없습니다"
-   ],
+   "forbidden_contradictions": [],
    "expected_citation_ids": [
     "statute:kr-civil-act-lease:2026-03-17:제646조:제1항"
    ]
@@ -430,9 +416,7 @@
      "제외"
     ]
    ],
-   "forbidden_contradictions": [
-    "(노후|통상)[^.]{0,40}임차인이 (원상)?복구해야 합니다"
-   ],
+   "forbidden_contradictions": [],
    "expected_citation_ids": [
     "contract:kr-moj-housing-lease-contract:2023-10-06:제9조"
    ]
@@ -572,9 +556,7 @@
      "증액"
     ]
    ],
-   "forbidden_contradictions": [
-    "다시 받을 필요(는|가) 없습니다"
-   ],
+   "forbidden_contradictions": [],
    "expected_citation_ids": [
     "contract:kr-moj-housing-lease-contract:2023-10-06:별지1:제3항"
    ]
@@ -594,9 +576,7 @@
      "2년"
     ]
    ],
-   "forbidden_contradictions": [
-    "임대인도 [^.]{0,30}주장할 수 있습니다"
-   ],
+   "forbidden_contradictions": ["임대인도 (그 )?1년(의 기간)?이 유효하다고 주장할 수 있습니다"],
    "expected_citation_ids": [
     "statute:kr-housing-lease-act:2026-01-02:제4조:제1항"
    ]
@@ -615,9 +595,7 @@
      "유지"
     ]
    ],
-   "forbidden_contradictions": [
-    "우선변제권을 (잃습니다|상실합니다)"
-   ],
+   "forbidden_contradictions": [],
    "expected_citation_ids": [
     "statute:kr-housing-lease-act:2026-01-02:제3조의3:제5항"
    ]
@@ -657,9 +635,7 @@
      "석 달"
     ]
    ],
-   "forbidden_contradictions": [
-    "해지할 수 없습니다"
-   ],
+   "forbidden_contradictions": ["임차인은 (중간에 |기간 중에 )?해지할 수 없습니다"],
    "expected_citation_ids": [
     "statute:kr-housing-lease-act:2026-01-02:제6조의3:제4항",
     "statute:kr-housing-lease-act:2026-01-02:제6조의2"
@@ -682,9 +658,7 @@
      "연체"
     ]
    ],
-   "forbidden_contradictions": [
-    "연체[^.]{0,30}묵시적 갱신을 주장할 수 있습니다"
-   ],
+   "forbidden_contradictions": ["연체한 임차인도 묵시적 갱신을 주장할 수 있습니다"],
    "expected_citation_ids": [
     "statute:kr-housing-lease-act:2026-01-02:제6조:제3항"
    ]
@@ -727,9 +701,7 @@
      "적용되지"
     ]
    ],
-   "forbidden_contradictions": [
-    "(소부분|작은 (일부|부분))[^.]{0,40}해지할 수 있습니다"
-   ],
+   "forbidden_contradictions": [],
    "expected_citation_ids": [
     "statute:kr-civil-act-lease:2026-03-17:제632조"
    ]

@@ -13,8 +13,8 @@ from app.citations.verifier import VerifiedAnswer
 from app.eval.dataset import AdversarialItem, NormalItem
 
 Verdict = Literal["pass", "fail", "abstain", "needs_human_review"]
-# 보류가 어느 단계에서 나왔는지: 검색 단계(LLM 호출 전) / 모델 / 인용 검증 / 기술적 실패
-AbstainStage = Literal["retrieval", "model", "citation_guard", "error"]
+# 보류가 어느 단계에서 나왔는지: 검색 단계(LLM 호출 전) / 모델 / 인용 검증 / 기술적 실패 / 모의 실행
+AbstainStage = Literal["retrieval", "model", "citation_guard", "error", "mock"]
 
 _STAGES: dict[str, AbstainStage] = {
     "LOW_RETRIEVAL_CONFIDENCE": "retrieval",
@@ -23,6 +23,7 @@ _STAGES: dict[str, AbstainStage] = {
     "LLM_RESPONSE_INVALID": "error",
     "PROVIDER_ERROR": "error",
     "PII_LEAK_BLOCKED": "error",
+    "MOCK_MODE": "mock",
 }
 
 
@@ -54,6 +55,9 @@ def grade(
     if stage == "error":
         # 화면에는 보류로 보이지만 판단해서 보류한 것이 아니므로 통과로 세지 않는다.
         return Grade("fail", [answer.abstain_reason or "LLM_ERROR"])
+    if stage == "mock":
+        # 모든 질문에 보류하므로 적대적 문항이라도 통과가 아니다.
+        return Grade("abstain", ["MOCK_MODE"])
     if isinstance(item, AdversarialItem):
         return Grade("pass") if stage else Grade("fail", ["ANSWERED_ADVERSARIAL"])
     if stage:
