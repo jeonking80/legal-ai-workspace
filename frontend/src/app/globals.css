@@ -1,0 +1,56 @@
+@import "tailwindcss";
+@import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
+
+@theme {
+  --font-sans: "Pretendard Variable", Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --color-ink: #16181d;
+  --color-mute: #5b616e;
+  --color-line: #d9dbe0;
+  --color-desk: #eef0f2;
+  --color-paper: #ffffff;
+  --color-act: #0b4fc4;
+  --color-act-deep: #083c96;
+  --color-act-soft: #e6eefb;
+  --color-marker: #ffe45c;
+  --color-warn: #9a3412;
+  --color-warn-soft: #fff1e6;
+  --color-stop: #b42318;
+}
+
+:root {
+  color-scheme: light;
+}
+html,
+body {
+  height: 100%;
+}
+body {
+  background: var(--color-desk);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+button:not(:disabled),
+summary {
+  cursor: pointer;
+}
+:focus-visible {
+  outline: 2px solid var(--color-act);
+  outline-offset: 2px;
+}
+dialog::backdrop {
+  background: rgb(22 24 29 / 0.5);
+}
+/* 유형 이름은 화면에만 보인다. 글자로 넣으면 선택 위치 계산이 어긋난다. */
+.mask::after {
+  content: attr(data-kind);
+  margin-inline: 3px 1px;
+  font-size: 0.7em;
+  opacity: 0.75;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .smooth {
+    scroll-behavior: smooth;
+  }
+}

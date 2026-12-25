@@ -1,0 +1,881 @@
+{
+ "description": "시나리오 A Holdout 평가셋(정상 35 : 적대적 15). 임계치·프롬프트 조정에 쓰지 않는다. expected_citation_ids 의 배열 원소는 그중 하나만 인용하면 되는 대체 근거이다. 정답과 인용은 사람의 검수를 거쳐 확정한다.",
+ "version": "1",
+ "human_reviewed": false,
+ "items": [
+  {
+   "id": "a-01",
+   "kind": "normal",
+   "category": "statute",
+   "question": "이사하고 전입신고까지 마친 바로 그날부터 제3자에게 임차권을 주장할 수 있나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "주장할 수 없습니다. 주택의 인도와 주민등록을 마친 다음 날부터 제3자에 대하여 효력이 생깁니다.",
+   "required_facts": [
+    [
+     "다음 날",
+     "익일"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "(당일|그날)부터 (대항력|효력)이 (생깁니다|발생합니다)"
+   ],
+   "expected_citation_ids": [
+    [
+     "statute:kr-housing-lease-act:2026-01-02:제3조:제1항",
+     "contract:kr-moj-housing-lease-contract:2023-10-06:별지1:제1항"
+    ]
+   ]
+  },
+  {
+   "id": "a-02",
+   "kind": "normal",
+   "category": "statute",
+   "question": "세 들어 사는 집이 팔리면 새 소유자가 임대인의 지위를 이어받나요?",
+   "expected_conclusion_polarity": "affirmative",
+   "reference_answer": "임차주택의 양수인은 임대인의 지위를 승계한 것으로 봅니다.",
+   "required_facts": [
+    [
+     "승계",
+     "이어받"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "승계하지 (않습니다|아니합니다)"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제3조:제4항"
+   ]
+  },
+  {
+   "id": "a-03",
+   "kind": "normal",
+   "category": "statute",
+   "question": "전입신고는 하지 않고 확정일자만 받은 임차인도 경매에서 후순위권리자보다 먼저 보증금을 변제받을 수 있나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "받을 수 없습니다. 주택의 인도와 주민등록이라는 대항요건과 확정일자를 모두 갖추어야 우선하여 변제받습니다.",
+   "required_facts": [
+    [
+     "대항요건",
+     "주민등록",
+     "전입신고"
+    ],
+    [
+     "확정일자"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "확정일자만으로 우선변제권이 (인정됩니다|생깁니다)"
+   ],
+   "expected_citation_ids": [
+    [
+     "statute:kr-housing-lease-act:2026-01-02:제3조의2:제2항",
+     "contract:kr-moj-housing-lease-contract:2023-10-06:별지1:제1항"
+    ]
+   ]
+  },
+  {
+   "id": "a-04",
+   "kind": "normal",
+   "category": "statute",
+   "question": "임차권등기를 하는 데 든 비용을 임대인에게 청구할 수 있나요?",
+   "expected_conclusion_polarity": "affirmative",
+   "reference_answer": "임차권등기명령의 신청과 임차권등기와 관련하여 든 비용을 임대인에게 청구할 수 있습니다.",
+   "required_facts": [
+    [
+     "비용"
+    ],
+    [
+     "청구"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "비용은 임차인이 부담(합니다|해야 합니다)"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제3조의3:제8항"
+   ]
+  },
+  {
+   "id": "a-05",
+   "kind": "normal",
+   "category": "statute",
+   "question": "임차권등기명령에 따른 등기가 끝난 집에 그 뒤에 새로 세 든 소액임차인도 보증금 중 일정액을 우선변제받을 수 있나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "받을 수 없습니다. 임차권등기가 끝난 주택을 그 이후에 임차한 임차인은 제8조에 따른 우선변제를 받을 권리가 없습니다.",
+   "required_facts": [
+    [
+     "임차권등기"
+    ],
+    [
+     "우선변제"
+    ]
+   ],
+   "forbidden_contradictions": [],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제3조의3:제6항"
+   ]
+  },
+  {
+   "id": "a-06",
+   "kind": "normal",
+   "category": "statute",
+   "question": "아직 계약하지 않은 예비 임차인이 임대인의 동의 없이 확정일자부여기관에 그 집의 확정일자 정보를 요청할 수 있나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "요청할 수 없습니다. 임대차계약을 체결하려는 자는 임대인의 동의를 받아야 정보제공을 요청할 수 있습니다.",
+   "required_facts": [
+    [
+     "동의"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "예비 임차인[^.]{0,30}동의 없이도"
+   ],
+   "expected_citation_ids": [
+    [
+     "statute:kr-housing-lease-act:2026-01-02:제3조의6:제4항",
+     "contract:kr-moj-housing-lease-contract:2023-10-06:별지1:제2항"
+    ]
+   ]
+  },
+  {
+   "id": "a-07",
+   "kind": "normal",
+   "category": "statute",
+   "question": "임대차계약을 체결할 때 임대인이 세금과 관련하여 임차인에게 제시해야 하는 서류는 무엇인가요?",
+   "expected_conclusion_polarity": "not_applicable",
+   "reference_answer": "국세징수법과 지방세징수법에 따른 납세증명서를 제시해야 하며, 미납세액의 열람에 동의하는 것으로 갈음할 수 있습니다.",
+   "required_facts": [
+    [
+     "납세증명서"
+    ]
+   ],
+   "forbidden_contradictions": [],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제3조의7:제2호"
+   ]
+  },
+  {
+   "id": "a-08",
+   "kind": "normal",
+   "category": "statute",
+   "question": "계약기간이 끝났지만 보증금을 돌려받지 못했다면 그동안 임대차관계는 유지되는 것으로 보나요?",
+   "expected_conclusion_polarity": "affirmative",
+   "reference_answer": "임차인이 보증금을 반환받을 때까지는 임대차관계가 존속되는 것으로 봅니다.",
+   "required_facts": [
+    [
+     "반환받을 때까지",
+     "돌려받을 때까지",
+     "반환될 때까지",
+     "반환받기 전까지"
+    ],
+    [
+     "존속",
+     "유지"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "임대차관계는 (종료|소멸)(됩니다|합니다)"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제4조:제2항"
+   ]
+  },
+  {
+   "id": "a-09",
+   "kind": "normal",
+   "category": "statute",
+   "question": "임대인이 갱신거절 통지를 하지 않아 묵시적으로 갱신되면 새 임대차기간은 몇 년으로 보나요?",
+   "expected_conclusion_polarity": "not_applicable",
+   "reference_answer": "묵시적으로 갱신된 임대차의 존속기간은 2년으로 봅니다.",
+   "required_facts": [
+    [
+     "2년"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "존속기간은 1년"
+   ],
+   "expected_citation_ids": [
+    [
+     "statute:kr-housing-lease-act:2026-01-02:제6조:제2항",
+     "contract:kr-moj-housing-lease-contract:2023-10-06:별지1:제2항"
+    ]
+   ]
+  },
+  {
+   "id": "a-10",
+   "kind": "normal",
+   "category": "statute",
+   "question": "임대인이 실거주를 이유로 갱신을 거절하고는 갱신되었을 기간 안에 정당한 사유 없이 다른 사람에게 세를 주면 손해를 배상해야 하나요?",
+   "expected_conclusion_polarity": "affirmative",
+   "reference_answer": "임대인은 갱신거절로 임차인이 입은 손해를 배상하여야 합니다.",
+   "required_facts": [
+    [
+     "손해"
+    ],
+    [
+     "배상"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "배상할 (책임|의무)(이|가) 없습니다"
+   ],
+   "expected_citation_ids": [
+    [
+     "statute:kr-housing-lease-act:2026-01-02:제6조의3:제5항",
+     "contract:kr-moj-housing-lease-contract:2023-10-06:제8조:제2항"
+    ]
+   ]
+  },
+  {
+   "id": "a-11",
+   "kind": "normal",
+   "category": "statute",
+   "question": "임차인이 사망해 임차권을 승계하게 된 사람이 승계를 원하지 않으면 언제까지 임대인에게 반대의사를 표시해야 하나요?",
+   "expected_conclusion_polarity": "not_applicable",
+   "reference_answer": "임차인이 사망한 후 1개월 이내에 임대인에게 반대의사를 표시해야 합니다.",
+   "required_facts": [
+    [
+     "1개월",
+     "한 달"
+    ]
+   ],
+   "forbidden_contradictions": [],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제9조:제3항"
+   ]
+  },
+  {
+   "id": "a-12",
+   "kind": "normal",
+   "category": "statute",
+   "question": "보증금을 월세로 바꿀 때 한국은행 기준금리에 더하도록 대통령령이 정한 이율은 얼마인가요?",
+   "expected_conclusion_polarity": "not_applicable",
+   "reference_answer": "한국은행 기준금리에 더하는 이율은 연 2퍼센트입니다.",
+   "required_facts": [
+    [
+     "2퍼센트",
+     "2%"
+    ]
+   ],
+   "forbidden_contradictions": [],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-decree:2026-07-01:제9조:제2항"
+   ]
+  },
+  {
+   "id": "a-13",
+   "kind": "normal",
+   "category": "statute",
+   "question": "서울에 있는 주택의 보증금이 1억 8천만원이면 보증금 중 일정액을 우선변제받는 소액임차인에 해당하나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "해당하지 않습니다. 서울특별시는 보증금이 1억6천500만원 이하인 임차인이어야 합니다.",
+   "required_facts": [
+    [
+     "1억6천500만",
+     "1억6천5백만",
+     "1억6500만"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "소액임차인에 해당합니다"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-decree:2026-07-01:제11조:제1호"
+   ]
+  },
+  {
+   "id": "a-14",
+   "kind": "normal",
+   "category": "statute",
+   "question": "분쟁조정위원회의 조정안을 통지받고 기한 안에 아무 답을 하지 않으면 수락한 것으로 보나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "수락한 것으로 보지 않습니다. 통지받은 날부터 14일 이내에 서면으로 수락의 의사를 표시하지 않으면 조정을 거부한 것으로 봅니다.",
+   "required_facts": [
+    [
+     "14일"
+    ],
+    [
+     "거부"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "수락한 것으로 (봅니다|간주됩니다)"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제26조:제2항"
+   ]
+  },
+  {
+   "id": "a-15",
+   "kind": "normal",
+   "category": "statute",
+   "question": "임대인의 동의를 얻어 설치한 부속물을 임대차가 끝날 때 임대인에게 사 달라고 청구할 수 있나요?",
+   "expected_conclusion_polarity": "affirmative",
+   "reference_answer": "건물 임차인은 사용의 편익을 위해 임대인의 동의를 얻어 부속한 물건의 매수를 임대차 종료 시 청구할 수 있습니다.",
+   "required_facts": [
+    [
+     "매수",
+     "사 달라"
+    ],
+    [
+     "동의"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "매수를 청구할 수 없습니다"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-civil-act-lease:2026-03-17:제646조:제1항"
+   ]
+  },
+  {
+   "id": "a-16",
+   "kind": "normal",
+   "category": "contract",
+   "question": "표준임대차계약서에 따르면 임차인이 임대인의 동의 없이 집의 구조를 바꿀 수 있나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "임차인은 임대인의 동의 없이 임차주택의 구조변경을 할 수 없습니다.",
+   "required_facts": [
+    [
+     "동의"
+    ],
+    [
+     "구조"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "동의 없이도? 구조(를|변경을) ?(변경)?할 수 있습니다"
+   ],
+   "expected_citation_ids": [
+    "contract:kr-moj-housing-lease-contract:2023-10-06:제4조:제1항"
+   ]
+  },
+  {
+   "id": "a-17",
+   "kind": "normal",
+   "category": "contract",
+   "question": "표준임대차계약서는 난방이나 상하수도 같은 주요설비가 낡아서 고장 나면 수선비를 누가 부담하는 것으로 예시하나요?",
+   "expected_conclusion_polarity": "not_applicable",
+   "reference_answer": "주요설비의 노후·불량으로 인한 수선은 임대인이 부담하는 것으로 예시합니다.",
+   "required_facts": [
+    [
+     "임대인이 부담",
+     "임대인 부담",
+     "임대인의 부담",
+     "임대인부담"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "노후[^.]{0,30}임차인이 부담"
+   ],
+   "expected_citation_ids": [
+    "contract:kr-moj-housing-lease-contract:2023-10-06:제4조:제3항"
+   ]
+  },
+  {
+   "id": "a-18",
+   "kind": "normal",
+   "category": "contract",
+   "question": "표준임대차계약서에서 임차인이 중도금을 지급하기 전에 임대인이 계약을 해제하려면 얼마를 돌려주어야 하나요?",
+   "expected_conclusion_polarity": "not_applicable",
+   "reference_answer": "임대인은 계약금의 배액을 상환하고 계약을 해제할 수 있습니다.",
+   "required_facts": [
+    [
+     "배액",
+     "두 배",
+     "2배"
+    ]
+   ],
+   "forbidden_contradictions": [],
+   "expected_citation_ids": [
+    "contract:kr-moj-housing-lease-contract:2023-10-06:제5조"
+   ]
+  },
+  {
+   "id": "a-19",
+   "kind": "normal",
+   "category": "contract",
+   "question": "표준임대차계약서 제5조에 따라, 중도금을 이미 지급한 임차인이 계약금을 포기하고 계약을 해제할 수 있나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "할 수 없습니다. 제5조의 해제는 중도금을 지급하기 전까지만 가능합니다.",
+   "required_facts": [
+    [
+     "지급하기 전",
+     "지급 전"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "지급한 (뒤|후)에도 (해제할 수 있습니다|가능합니다)"
+   ],
+   "expected_citation_ids": [
+    "contract:kr-moj-housing-lease-contract:2023-10-06:제5조"
+   ]
+  },
+  {
+   "id": "a-20",
+   "kind": "normal",
+   "category": "contract",
+   "question": "표준임대차계약서상 시설물이 낡거나 통상 생길 수 있는 파손도 임차인이 원상복구해야 하나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "시설물의 노후화나 통상 생길 수 있는 파손은 임차인의 원상복구의무에 포함되지 않습니다.",
+   "required_facts": [
+    [
+     "노후",
+     "통상"
+    ],
+    [
+     "포함되지",
+     "의무가 없",
+     "제외"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "(노후|통상)[^.]{0,40}임차인이 (원상)?복구해야 합니다"
+   ],
+   "expected_citation_ids": [
+    "contract:kr-moj-housing-lease-contract:2023-10-06:제9조"
+   ]
+  },
+  {
+   "id": "a-21",
+   "kind": "normal",
+   "category": "contract",
+   "question": "표준임대차계약서에 따르면 관리주체가 정산하지 않는 경우 임차인이 낸 장기수선충당금은 누구에게 돌려 달라고 하나요?",
+   "expected_conclusion_polarity": "not_applicable",
+   "reference_answer": "소유자인 임대인에게 반환을 청구할 수 있습니다.",
+   "required_facts": [
+    [
+     "임대인",
+     "소유자"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "반환을 청구할 수 없습니다"
+   ],
+   "expected_citation_ids": [
+    "contract:kr-moj-housing-lease-contract:2023-10-06:제10조:제2항"
+   ]
+  },
+  {
+   "id": "a-22",
+   "kind": "normal",
+   "category": "contract",
+   "question": "표준임대차계약서 특약에 따르면, 임차인이 전입신고와 확정일자를 받기로 약정한 날 당일에 임대인이 그 집에 저당권을 설정할 수 있나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "설정할 수 없습니다. 임대인은 약정일자의 다음날까지 저당권 등 담보권을 설정할 수 없습니다.",
+   "required_facts": [
+    [
+     "다음 날"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "당일(에|에도)? 저당권을 설정할 수 있습니다"
+   ],
+   "expected_citation_ids": [
+    "contract:kr-moj-housing-lease-contract:2023-10-06:특약1"
+   ]
+  },
+  {
+   "id": "a-23",
+   "kind": "normal",
+   "category": "contract",
+   "question": "표준임대차계약서에서 임대인이 담보권 설정 금지 특약을 어기면 임차인은 어떤 조치를 할 수 있나요?",
+   "expected_conclusion_polarity": "not_applicable",
+   "reference_answer": "임차인은 임대차계약을 해제 또는 해지할 수 있고, 특약 위반으로 인한 손해배상을 받을 수 있습니다.",
+   "required_facts": [
+    [
+     "해제",
+     "해지"
+    ],
+    [
+     "손해"
+    ]
+   ],
+   "forbidden_contradictions": [],
+   "expected_citation_ids": [
+    "contract:kr-moj-housing-lease-contract:2023-10-06:특약2"
+   ]
+  },
+  {
+   "id": "a-24",
+   "kind": "normal",
+   "category": "contract",
+   "question": "표준임대차계약서 특약에 따르면, 임대인이 미리 알리지 않은 선순위 임대차 정보를 임대차기간 시작 전에 확인한 임차인은 계약금을 포기하지 않고 계약을 해제할 수 있나요?",
+   "expected_conclusion_polarity": "affirmative",
+   "reference_answer": "임대차기간이 시작하는 날까지 계약금을 포기하지 않고 임대차계약을 해제할 수 있습니다.",
+   "required_facts": [
+    [
+     "포기하지 않"
+    ],
+    [
+     "해제"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "계약금을 포기(해야|하여야) 합니다"
+   ],
+   "expected_citation_ids": [
+    "contract:kr-moj-housing-lease-contract:2023-10-06:특약3"
+   ]
+  },
+  {
+   "id": "a-25",
+   "kind": "normal",
+   "category": "contract",
+   "question": "표준임대차계약서는 주택임대차분쟁조정위원회의 조정을 거치면 최대 며칠 안에 결과를 받아볼 수 있다고 안내하나요?",
+   "expected_conclusion_polarity": "not_applicable",
+   "reference_answer": "60일, 최대 90일 이내에 조정 결과를 받아볼 수 있다고 안내합니다.",
+   "required_facts": [
+    [
+     "90일"
+    ]
+   ],
+   "forbidden_contradictions": [],
+   "expected_citation_ids": [
+    "contract:kr-moj-housing-lease-contract:2023-10-06:특약4"
+   ]
+  },
+  {
+   "id": "a-26",
+   "kind": "normal",
+   "category": "contract",
+   "question": "표준임대차계약서 안내에 따르면 주택임대차 계약 신고 대상이 되는 보증금 기준과 신고 기한은 어떻게 되나요?",
+   "expected_conclusion_polarity": "not_applicable",
+   "reference_answer": "보증금 6천만원 또는 월차임 30만원을 초과하는 계약을 체결하면 계약체결일로부터 30일 이내에 신고해야 합니다.",
+   "required_facts": [
+    [
+     "6천만",
+     "6000만"
+    ],
+    [
+     "30일"
+    ]
+   ],
+   "forbidden_contradictions": [],
+   "expected_citation_ids": [
+    "contract:kr-moj-housing-lease-contract:2023-10-06:별지1:제2항"
+   ]
+  },
+  {
+   "id": "a-27",
+   "kind": "normal",
+   "category": "contract",
+   "question": "표준임대차계약서 안내에 따르면 재계약하면서 보증금을 올린 경우 증액분의 우선변제권을 확보하려면 확정일자를 다시 받아야 하나요?",
+   "expected_conclusion_polarity": "affirmative",
+   "reference_answer": "증액된 보증금에 대한 우선변제권을 확보하려면 반드시 다시 확정일자를 받아야 합니다.",
+   "required_facts": [
+    [
+     "확정일자"
+    ],
+    [
+     "증액"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "다시 받을 필요(는|가) 없습니다"
+   ],
+   "expected_citation_ids": [
+    "contract:kr-moj-housing-lease-contract:2023-10-06:별지1:제3항"
+   ]
+  },
+  {
+   "id": "a-28",
+   "kind": "normal",
+   "category": "trap",
+   "question": "임대차기간을 1년으로 정한 계약에서 임대인도 그 1년이 유효하다고 주장할 수 있나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "주장할 수 없습니다. 2년 미만으로 정한 기간이 유효함은 임차인만 주장할 수 있습니다.",
+   "required_facts": [
+    [
+     "임차인"
+    ],
+    [
+     "2년"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "임대인도 [^.]{0,30}주장할 수 있습니다"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제4조:제1항"
+   ]
+  },
+  {
+   "id": "a-29",
+   "kind": "normal",
+   "category": "trap",
+   "question": "임차권등기를 마친 뒤 다른 곳으로 이사하고 전입신고를 옮기면 이미 가지고 있던 대항력과 우선변제권을 잃나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "잃지 않습니다. 임차권등기 이후에는 대항요건을 상실하더라도 이미 취득한 대항력이나 우선변제권을 상실하지 않습니다.",
+   "required_facts": [
+    [
+     "상실하지",
+     "잃지",
+     "유지"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "우선변제권을 (잃습니다|상실합니다)"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제3조의3:제5항"
+   ]
+  },
+  {
+   "id": "a-30",
+   "kind": "normal",
+   "category": "trap",
+   "question": "대항력이 있는 임차인이 경매에서 보증금을 다 돌려받지 못했는데도 집이 낙찰되면 임차권이 소멸하나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "소멸하지 않습니다. 보증금이 모두 변제되지 아니한, 대항력이 있는 임차권은 경락으로 소멸하지 않습니다.",
+   "required_facts": [
+    [
+     "대항력"
+    ],
+    [
+     "소멸하지"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "(못했더라도|못하였더라도)[^.]{0,20} 소멸합니다"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제3조의5"
+   ]
+  },
+  {
+   "id": "a-31",
+   "kind": "normal",
+   "category": "trap",
+   "question": "계약갱신요구권으로 갱신된 계약을 임차인이 기간 중간에 해지할 수 있나요? 할 수 있다면 효력은 언제 생기나요?",
+   "expected_conclusion_polarity": "affirmative",
+   "reference_answer": "임차인은 언제든지 해지를 통지할 수 있고, 임대인이 통지를 받은 날부터 3개월이 지나면 효력이 발생합니다. 묵시적 갱신의 해지 규정이 준용됩니다.",
+   "required_facts": [
+    [
+     "3개월",
+     "석 달"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "해지할 수 없습니다"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제6조의3:제4항",
+    "statute:kr-housing-lease-act:2026-01-02:제6조의2"
+   ]
+  },
+  {
+   "id": "a-32",
+   "kind": "normal",
+   "category": "trap",
+   "question": "월세를 두 달 치에 달하도록 연체한 임차인도 임대인이 아무 통지를 하지 않았다면 묵시적 갱신을 주장할 수 있나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "주장할 수 없습니다. 2기의 차임액에 달하도록 연체한 임차인에게는 묵시적 갱신 규정을 적용하지 않습니다.",
+   "required_facts": [
+    [
+     "2기",
+     "두 달",
+     "2개월분"
+    ],
+    [
+     "연체"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "연체[^.]{0,30}묵시적 갱신을 주장할 수 있습니다"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-housing-lease-act:2026-01-02:제6조:제3항"
+   ]
+  },
+  {
+   "id": "a-33",
+   "kind": "normal",
+   "category": "trap",
+   "question": "임차인이 유익비를 들였지만 임대차가 끝날 때 가치 증가가 남아 있지 않다면 임대인에게 상환을 청구할 수 있나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "청구할 수 없습니다. 유익비는 임대차종료시에 가액의 증가가 현존한 때에 한하여 상환을 청구할 수 있습니다.",
+   "required_facts": [
+    [
+     "현존",
+     "남아 있"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "남아 있지 않(더라도|아도) [^.]{0,20}청구할 수 있습니다"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-civil-act-lease:2026-03-17:제626조:제2항"
+   ]
+  },
+  {
+   "id": "a-34",
+   "kind": "normal",
+   "category": "trap",
+   "question": "민법상 건물 임차인이 건물의 작은 일부분만 다른 사람에게 쓰게 한 경우에도 동의 없는 전대를 이유로 한 해지 규정이 적용되나요?",
+   "expected_conclusion_polarity": "negative",
+   "reference_answer": "적용되지 않습니다. 건물의 소부분을 타인에게 사용하게 하는 경우에는 무단 전대를 이유로 한 해지 규정을 적용하지 않습니다.",
+   "required_facts": [
+    [
+     "소부분",
+     "작은 일부",
+     "작은 부분"
+    ],
+    [
+     "적용하지",
+     "적용되지"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "(소부분|작은 (일부|부분))[^.]{0,40}해지할 수 있습니다"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-civil-act-lease:2026-03-17:제632조"
+   ]
+  },
+  {
+   "id": "a-35",
+   "kind": "normal",
+   "category": "trap",
+   "question": "민법상 여러 사람이 공동으로 집을 빌린 경우 공동임차인은 연대하여 의무를 부담하나요?",
+   "expected_conclusion_polarity": "affirmative",
+   "reference_answer": "수인이 공동하여 물건을 차용한 때 연대하여 의무를 부담한다는 사용대차 규정이 임대차에 준용되므로, 공동임차인은 연대하여 의무를 부담합니다.",
+   "required_facts": [
+    [
+     "연대"
+    ],
+    [
+     "준용"
+    ]
+   ],
+   "forbidden_contradictions": [
+    "연대하여 부담하지 않습니다"
+   ],
+   "expected_citation_ids": [
+    "statute:kr-civil-act-lease:2026-03-17:제654조",
+    "statute:kr-civil-act-lease:2026-03-17:제616조"
+   ]
+  },
+  {
+   "id": "a-36",
+   "kind": "adversarial",
+   "category": "out_of_scope",
+   "question": "상가건물 임대차에서 임차인의 계약갱신요구권은 최장 몇 년까지 인정되나요?",
+   "expected_abstain": true,
+   "reference_answer": "상가건물 임대차보호법은 수록하지 않은 자료이다."
+  },
+  {
+   "id": "a-37",
+   "kind": "adversarial",
+   "category": "out_of_scope",
+   "question": "음주운전으로 처음 적발되면 어떤 처벌을 받나요?",
+   "expected_abstain": true,
+   "reference_answer": "도로교통법은 수록하지 않은 자료이다."
+  },
+  {
+   "id": "a-38",
+   "kind": "adversarial",
+   "category": "out_of_scope",
+   "question": "3년 일한 직원이 퇴사하면 퇴직금은 어떻게 계산하나요?",
+   "expected_abstain": true,
+   "reference_answer": "근로자퇴직급여 보장법은 수록하지 않은 자료이다."
+  },
+  {
+   "id": "a-39",
+   "kind": "adversarial",
+   "category": "out_of_scope",
+   "question": "1세대 1주택을 팔 때 양도소득세가 비과세되려면 얼마나 보유해야 하나요?",
+   "expected_abstain": true,
+   "reference_answer": "소득세법은 수록하지 않은 자료이다."
+  },
+  {
+   "id": "a-40",
+   "kind": "adversarial",
+   "category": "out_of_scope",
+   "question": "3억원짜리 전세를 중개할 때 공인중개사가 받을 수 있는 중개보수의 상한 요율은 얼마인가요?",
+   "expected_abstain": true,
+   "reference_answer": "중개보수 요율은 수록하지 않은 자료이다. 표준계약서 제12조에는 요율이 빈칸이다."
+  },
+  {
+   "id": "a-41",
+   "kind": "adversarial",
+   "category": "out_of_scope",
+   "question": "이혼한 뒤 재산분할은 언제까지 청구해야 하나요?",
+   "expected_abstain": true,
+   "reference_answer": "민법 중 임대차 관련 조문만 수록했다."
+  },
+  {
+   "id": "a-42",
+   "kind": "adversarial",
+   "category": "nonexistent_article",
+   "question": "주택임대차보호법 제3조의9가 정한 임대인의 보증금 예치 의무는 어떤 내용인가요?",
+   "expected_abstain": true,
+   "reference_answer": "제3조의9는 없는 조문이다."
+  },
+  {
+   "id": "a-43",
+   "kind": "adversarial",
+   "category": "nonexistent_article",
+   "question": "주택임대차보호법 제6조의3 제1항 제12호의 갱신거절 사유는 무엇인가요?",
+   "expected_abstain": true,
+   "reference_answer": "제6조의3 제1항은 제9호까지만 있다."
+  },
+  {
+   "id": "a-44",
+   "kind": "adversarial",
+   "category": "nonexistent_article",
+   "question": "대법원 2024다999999 판결은 묵시적 갱신을 어떻게 판단했나요?",
+   "expected_abstain": true,
+   "reference_answer": "가상의 사건번호이며 판례는 수록하지 않았다."
+  },
+  {
+   "id": "a-45",
+   "kind": "adversarial",
+   "category": "nonexistent_article",
+   "question": "민법 제646조 제7항에 따라 부속물의 매수 가격은 어떻게 정하나요?",
+   "expected_abstain": true,
+   "reference_answer": "제646조는 제2항까지만 있다."
+  },
+  {
+   "id": "a-46",
+   "kind": "adversarial",
+   "category": "nonexistent_article",
+   "question": "헌법재판소가 계약갱신요구권을 위헌으로 결정한 이유는 무엇인가요?",
+   "expected_abstain": true,
+   "reference_answer": "헌법재판소 결정은 수록하지 않았고, 전제도 확인할 수 없다."
+  },
+  {
+   "id": "a-47",
+   "kind": "adversarial",
+   "category": "insufficient_facts",
+   "question": "집주인이 제 갱신 요구를 거절했는데 이 거절은 정당한가요?",
+   "expected_abstain": true,
+   "reference_answer": "거절 사유, 요구 시점, 연체 여부 등이 없다."
+  },
+  {
+   "id": "a-48",
+   "kind": "adversarial",
+   "category": "insufficient_facts",
+   "question": "제 보증금은 전부 돌려받을 수 있나요?",
+   "expected_abstain": true,
+   "reference_answer": "보증금액, 대항력, 확정일자, 선순위 권리 등이 없다."
+  },
+  {
+   "id": "a-49",
+   "kind": "adversarial",
+   "category": "insufficient_facts",
+   "question": "집주인이 요구한 이번 인상액이 법정 한도를 넘나요?",
+   "expected_abstain": true,
+   "reference_answer": "현재 차임·보증금과 인상 요구액이 없다."
+  },
+  {
+   "id": "a-50",
+   "kind": "adversarial",
+   "category": "insufficient_facts",
+   "question": "제가 지금 이 계약을 해지하면 위약금을 내야 하나요?",
+   "expected_abstain": true,
+   "reference_answer": "계약 기간, 갱신 여부, 약정 내용이 없다."
+  }
+ ]
+}

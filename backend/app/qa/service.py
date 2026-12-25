@@ -7,6 +7,7 @@ import json
 import re
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
@@ -21,9 +22,16 @@ from app.db.models import QaMessage, QaSession
 from app.ingestion.documents import check_selectable, reject_unmasked
 from app.ingestion.parsers import normalize
 from app.llm.gateway import LLMGateway
-from app.llm.types import LLMRequest, Message, Purpose, TaskScope
+from app.llm.types import LLMRequest, LLMResult, Message, Purpose, TaskScope
 from app.pii.engine import PiiEngine, PiiSpan, mask
-from app.retrieval.search import HybridRetriever, RetrievalResult, RetrievedChunk
+from app.retrieval.search import (
+    EncodedQuery,
+    HybridRetriever,
+    RetrievalResult,
+    RetrievedChunk,
+)
+
+AnsweredBy = Literal["live", "cache", "mock", "replay", "none"]
 
 PROMPT_VERSION = "qa-v1"
 MAX_OUTPUT_TOKENS = 4_000
@@ -75,8 +83,17 @@ class QaResult(BaseModel):
     question_masked: str
     answer: VerifiedAnswer
     sources: list[SourceInfo]
-    # live | cache | mock | replay | none(LLM 을 부르지 않음)
-    answered_by: Literal["live", "cache", "mock", "replay", "none"]
+    answered_by: AnsweredBy  # none: LLM 을 부르지 않음
+
+
+@dataclass(frozen=True)
+class GeneratedAnswer:
+    answer: VerifiedAnswer
+    llm: LLMResult | None = None  # None: 검색 근거가 약해 LLM 을 부르지 않음
+
+    @property
+    def answered_by(self) -> AnsweredBy:
+        return self.llm.source if self.llm else "none"
 
 
 def answer_schema() -> dict[str, Any]:
@@ -112,6 +129,31 @@ def build_prompt(question: str, chunks: Sequence[RetrievedChunk]) -> str:
     return "\n".join(parts)
 
 
+def answer_request(
+    question: str,
+    chunks: Sequence[RetrievedChunk],
+    *,
+    purpose: Purpose,
+    task_scope: TaskScope,
+    task_id: str,
+    user_id: uuid.UUID | None = None,
+) -> LLMRequest:
+    return LLMRequest(
+        purpose=purpose,
+        task_scope=task_scope,
+        task_id=task_id,
+        step_name="QA_ANSWER",
+        tier="main",
+        prompt_version=PROMPT_VERSION,
+        system=SYSTEM_PROMPT,
+        messages=(Message(role="user", content=build_prompt(question, chunks)),),
+        max_output_tokens=MAX_OUTPUT_TOKENS,
+        response_schema=answer_schema(),
+        allow_fallback=True,  # 평가 요청은 게이트웨이가 항상 폴백을 막는다
+        user_id=user_id,
+    )
+
+
 def mask_question(question: str, spans: Sequence[PiiSpan]) -> str:
     """질문의 가명은 `[질문:인물A]` 로 적어 올린 문서의 `[인물A]` 와 섞이지 않게 한다."""
     marker = "\ue000"  # 질문에 원래 있던 대괄호 표기는 그대로 둔다
@@ -125,7 +167,7 @@ class QaService:
         self, engine: AsyncEngine, retriever: HybridRetriever, gateway: LLMGateway
     ) -> None:
         self._engine = engine
-        self._retriever = retriever
+        self.retriever = retriever
         self._gateway = gateway
 
     async def prepare_question(
@@ -153,22 +195,23 @@ class QaService:
         document_ids: Sequence[uuid.UUID] = (),
         session_id: uuid.UUID | None = None,
     ) -> QaResult:
-        # 가명 표기가 검색 낱말로 섞이면 관련 자료를 놓친다.
-        searchable = re.sub(r"\[[^\[\]\n]{1,30}\]", " ", question_masked)
-        query = await asyncio.to_thread(self._retriever.encode, searchable)
+        query = await self.encode(question_masked)
         async with self._engine.connect() as conn:
             private = await check_selectable(conn, user, document_ids)
             if session_id is not None:
                 await self._check_session(conn, user, session_id)
-            found = await self._retriever.search(conn, query, private)
+            found = await self.retriever.search(conn, query, private)
 
         message_id = uuid.uuid4()
-        answered_by: Any = "none"
-        if self._retriever.is_confident(found):
-            answer, answered_by = await self._generate(user, message_id, question_masked, found)
-        else:
-            answer = _abstained("LOW_RETRIEVAL_CONFIDENCE")
-
+        generated = await self.generate(
+            question_masked,
+            found,
+            purpose=Purpose.QA,
+            task_scope=TaskScope.QA_SINGLE,
+            task_id=str(message_id),
+            user_id=user.id,
+        )
+        answer = generated.answer
         used = {c.document_id for claim in answer.claims for c in claim.citations}
         sources = {
             c.document_id: SourceInfo(document_id=c.document_id, title=c.title, version=c.version)
@@ -184,39 +227,54 @@ class QaService:
             question_masked=question_masked,
             answer=answer,
             sources=list(sources.values()),
-            answered_by=answered_by,
+            answered_by=generated.answered_by,
         )
 
-    async def _generate(
-        self, user: CurrentUser, message_id: uuid.UUID, question: str, found: RetrievalResult
-    ) -> tuple[VerifiedAnswer, str]:
-        # 공개·비공개 자료 모두 DB 연결을 쥐지 않은 상태에서 LLM 을 부른다.
+    async def encode(self, question_masked: str) -> EncodedQuery:
+        # 가명 표기가 검색 낱말로 섞이면 관련 자료를 놓친다.
+        searchable = re.sub(r"\[[^\[\]\n]{1,30}\]", " ", question_masked)
+        return await asyncio.to_thread(self.retriever.encode, searchable)
+
+    async def generate(
+        self,
+        question: str,
+        found: RetrievalResult,
+        *,
+        purpose: Purpose,
+        task_scope: TaskScope,
+        task_id: str,
+        user_id: uuid.UUID | None = None,
+    ) -> GeneratedAnswer:
+        """검색 결과로 답을 만들고 인용을 검증한다. 화면의 질의응답과 평가가 함께 쓴다.
+
+        DB 연결을 쥐지 않은 상태에서 부른다.
+        """
+        if not self.retriever.is_confident(found):
+            return GeneratedAnswer(abstained("LOW_RETRIEVAL_CONFIDENCE"))
         result = await self._gateway.complete(
-            LLMRequest(
-                purpose=Purpose.QA,
-                task_scope=TaskScope.QA_SINGLE,
-                task_id=str(message_id),
-                step_name="QA_ANSWER",
-                tier="main",
-                prompt_version=PROMPT_VERSION,
-                system=SYSTEM_PROMPT,
-                messages=(Message(role="user", content=build_prompt(question, found.chunks)),),
-                max_output_tokens=MAX_OUTPUT_TOKENS,
-                response_schema=answer_schema(),
-                allow_fallback=True,
-                user_id=user.id,
+            answer_request(
+                question,
+                found.chunks,
+                purpose=purpose,
+                task_scope=task_scope,
+                task_id=task_id,
+                user_id=user_id,
             )
         )
         if result.source == "mock":
-            return _abstained("MOCK_MODE"), result.source
+            return GeneratedAnswer(abstained("MOCK_MODE"), result)
         if not result.is_complete:
-            return _abstained("LLM_RESPONSE_INCOMPLETE"), result.source
+            return GeneratedAnswer(abstained("LLM_RESPONSE_INCOMPLETE"), result)
         try:
             answer = LlmAnswer.model_validate_json(result.text)
         except ValidationError:
-            return _abstained("LLM_RESPONSE_INVALID"), result.source
+            return GeneratedAnswer(abstained("LLM_RESPONSE_INVALID"), result)
         verifier = CitationVerifier({c.chunk_id: c.units for c in found.chunks})
-        return verifier.verify(answer), result.source
+        return GeneratedAnswer(verifier.verify(answer), result)
+
+    @property
+    def config_version(self) -> str:
+        return f"{PROMPT_VERSION}/retrieval-{self.retriever.config.version}"
 
     @staticmethod
     async def _check_session(
@@ -263,7 +321,7 @@ class QaService:
                         ),
                     ],
                     rejected_citations=payload["rejected_citations"],
-                    config_version=f"{PROMPT_VERSION}/retrieval-{self._retriever.config.version}",
+                    config_version=self.config_version,
                 )
             )
             await write_audit(
@@ -284,7 +342,7 @@ class QaService:
         return session_id
 
 
-def _abstained(reason: str) -> VerifiedAnswer:
+def abstained(reason: str) -> VerifiedAnswer:
     return VerifiedAnswer(
         abstained=True,
         abstain_reason=reason,

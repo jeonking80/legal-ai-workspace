@@ -72,3 +72,24 @@ uv run python -m app.pii.benchmark   # 회귀용(benchmark)과 확인용(holdout
 공개 자료의 출처와 정제 방법은 `corpus/housing_lease/README.md` 에 있다.
 
 법령을 등록할 때는 항·호의 줄바꿈을 보존해야 한다. 줄바꿈이 사라진 글에서는 호를 찾지 못한다.
+
+## 평가 (Eval)
+
+`evals/scenario_a_50.json` 은 시나리오 A 50문항(정상 35, 적대적 15)이다. 모범 답안과 채점 기준은 아직
+사람이 검수하지 않았다(`human_reviewed: false`). 검수 전 점수는 참고값으로만 쓴다.
+튜닝에는 `dev_tuning_10` 만 쓰고 나머지 40문항은 확인용으로 남긴다.
+
+```bash
+uv run python -m app.cli eval estimate --help   # LLM 을 부르지 않고 호출 수·토큰·비용 상한 계산
+uv run python -m app.cli eval run --help        # 기본은 모의 실행이며 측정값으로 표시하지 않는다
+uv run python -m app.cli eval resume --help     # 예산 중단 지점부터 이어서 실행
+uv run python -m app.cli eval report --help     # 정확도·보류율·토큰·반복성
+uv run python -m app.cli eval review --help     # 사람 판정 기록
+```
+
+실측은 사용자가 승인한 뒤 `ALLOW_LIVE_LLM=true`, `LLM_MODE=live` 와 `--confirm-live` 를 모두 주어야 시작한다.
+한도에 닿으면 `paused_budget` 으로 멈추고 소비량·초과 항목·중단 지점을 출력한다.
+
+- 형식상 실패(응답 잘림·형식 오류·공급자 오류)로 생긴 보류는 통과로 세지 않는다.
+- 인용은 ID 가 아니라 인용한 구절의 위치가 기대한 조항 안에 있는지로 판정한다.
+- 정답 인용 ID 가 색인에 없으면 실행하지 않는다.

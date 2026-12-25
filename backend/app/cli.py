@@ -10,6 +10,7 @@ python -m app.cli budget unlock --scope monthly --new-limit 3000000 --reason "..
 python -m app.cli budget expire-stale
 python -m app.cli corpus ingest [--force]
 python -m app.cli user create --email a@example.com --name "이름" --role practitioner
+python -m app.cli eval estimate|run|resume|report|review ...
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from app.core.auth import ROLES, create_user
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.models import BudgetPolicy
+from app.eval.cli import add_commands, run_command
 from app.llm.circuit_breaker import ALL_SCOPES, BudgetCircuitBreaker
 
 
@@ -91,6 +93,7 @@ def _parser() -> argparse.ArgumentParser:
     create.add_argument("--email", required=True)
     create.add_argument("--name", required=True)
     create.add_argument("--role", required=True, choices=ROLES)
+    add_commands(groups)
     return parser
 
 
@@ -123,6 +126,8 @@ async def run(argv: list[str], settings: Settings) -> int:
                 engine, email=args.email, name=args.name, role=args.role, password=password
             )
             print("계정을 만들었습니다")
+        elif args.group == "eval":
+            return await run_command(args, engine, settings)
         elif args.command == "seed":
             added = await seed_policies(engine, load_policies(settings.config_dir / "budget.yaml"))
             print(f"예산 정책 {added}건 추가")

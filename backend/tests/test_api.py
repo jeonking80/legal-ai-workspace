@@ -532,9 +532,7 @@ async def test_decomposed_hangul_does_not_hide_names(
 
 
 async def test_meaningless_question_abstains_without_llm(api: Api) -> None:
-    api.svc.qa._retriever.config = api.svc.qa._retriever.config.model_copy(
-        update={"min_cosine": 0.0}
-    )
+    api.svc.qa.retriever.config = api.svc.qa.retriever.config.model_copy(update={"min_cosine": 0.0})
     kim = await api.client("kim")
     for question in ("???", "경우", "[인물A]"):
         body = (await kim.post("/api/qa/ask", json={"question": question})).json()

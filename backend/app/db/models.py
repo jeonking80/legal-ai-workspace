@@ -308,3 +308,65 @@ class QaMessage(Base):
     rejected_citations: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     config_version: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _now()
+
+
+class EvalDataset(Base):
+    """실행한 평가셋의 사본. 파일이 나중에 바뀌어도 무엇으로 채점했는지 남는다."""
+
+    __tablename__ = "eval_datasets"
+    __table_args__ = (Index("uq_eval_datasets_content", "name", "items_sha256", unique=True),)
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    name: Mapped[str] = mapped_column(Text)
+    scenario: Mapped[str] = mapped_column(Text)
+    version: Mapped[str] = mapped_column(Text)
+    items_sha256: Mapped[str] = mapped_column(CHAR(64))
+    items_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _now()
+
+
+class EvalRun(Base):
+    __tablename__ = "eval_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('running','completed','paused_budget','failed','interrupted')",
+            name="ck_eval_run_status",
+        ),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    dataset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("eval_datasets.id"))
+    item_ids: Mapped[list[str]] = mapped_column(JSONB)
+    config_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    purpose: Mapped[str] = mapped_column(Text)
+    llm_mode: Mapped[str] = mapped_column(Text)
+    provider: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    repeat_count: Mapped[int] = mapped_column(Integer)
+    cache_read_bypassed: Mapped[bool] = mapped_column(Boolean)
+    metrics_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(Text)
+    # 중단 보고: 소비량·초과 항목·중단 지점
+    stop_report: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime] = _now()
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EvalRunItem(Base):
+    __tablename__ = "eval_run_items"
+    __table_args__ = (
+        CheckConstraint(
+            "auto_verdict IN ('pass','fail','abstain','needs_human_review')",
+            name="ck_eval_auto_verdict",
+        ),
+        CheckConstraint("human_verdict IN ('pass','fail')", name="ck_eval_human_verdict"),
+        Index("uq_eval_run_items", "eval_run_id", "item_id", "repeat_idx", unique=True),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    eval_run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("eval_runs.id", ondelete="CASCADE"))
+    item_id: Mapped[str] = mapped_column(Text)
+    repeat_idx: Mapped[int] = mapped_column(Integer)
+    answer_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    auto_verdict: Mapped[str] = mapped_column(Text)
+    citation_report: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    human_verdict: Mapped[str | None] = mapped_column(Text)
+    error_tags: Mapped[list[str]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _now()

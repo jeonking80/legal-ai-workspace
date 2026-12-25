@@ -147,7 +147,7 @@ async def owner(db_urls: dict[str, str]) -> AsyncIterator[AsyncEngine]:
         await conn.execute(
             text(
                 "TRUNCATE users, budget_policies, token_reservations, token_usage_ledger, "
-                "llm_response_cache, audit_logs RESTART IDENTITY CASCADE"
+                "llm_response_cache, audit_logs, eval_datasets RESTART IDENTITY CASCADE"
             )
         )
     await seed_policies(engine, load_policies(REPO_ROOT / "config" / "budget.yaml"))
