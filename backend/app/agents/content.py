@@ -69,9 +69,10 @@ class Verdict(StrEnum):
 
 
 class PairVerdict(_Output):
+    # 적힌 순서대로 생성된다. 판정을 먼저 쓰면 뒤에 쓴 이유와 어긋나는 일이 있었다.
     n: int
-    verdict: Verdict
     reason: str
+    verdict: Verdict
 
 
 class PairVerdicts(_Output):

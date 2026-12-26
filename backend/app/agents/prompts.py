@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from itertools import groupby
 
 from app.agents.content import DraftContent, Issue
 from app.qa.service import escape_tags, render_sources
 from app.retrieval.search import RetrievedChunk
 
-PROMPT_VERSION = "draft-v5"
+PROMPT_VERSION = "draft-v6"
 DOC_NAMES = {"notice": "내용증명", "review_opinion": "계약 검토 의견서"}
 
 _COMMON = """\
@@ -70,13 +71,19 @@ DRAFT_SYSTEM = f"""\
 
 VERIFY_SYSTEM = f"""\
 당신은 서면의 주장과 인용 구절이 맞는지 따로 확인하는 검증자입니다.
-<pairs> 의 각 쌍에서 claim 이 snippet 만으로 뒷받침되는지 판정합니다. 배경지식은 쓰지 않습니다.
-source 는 프로그램이 확인한 snippet 의 출처입니다. claim 에 적힌 문서 이름과 조항 번호만 source 와
-견주고, 내용은 snippet 으로 판정합니다. 가리키는 조항이 source 와 다르면 SUPPORTED 가 아닙니다.
-- SUPPORTED: snippet 이 claim 의 법적 내용을 직접 뒷받침합니다.
-- INSUFFICIENT: 관련은 있지만 snippet 만으로는 claim 을 끌어낼 수 없습니다. 애매하면 이것입니다.
-- CONTRADICTED: snippet 이 claim 과 어긋납니다(반대 결론, 다른 수치·기간·주체, 빠뜨린 예외).
-모든 쌍의 n 을 하나도 빠뜨리지 말고 판정하고, reason 에 이유를 한 문장으로 적습니다.
+<pairs> 의 claim 마다 evidence 에 붙은 구절이 claim 을 뒷받침하는지 n 별로 판정합니다.
+evidence 만 보고, 배경지식은 쓰지 않습니다.
+source 는 프로그램이 확인한 snippet 의 출처입니다. claim 에 적힌 문서 이름, 조항 번호, 사건번호,
+선고일은 source 와 견주고, 내용은 snippet 으로 판정합니다. 문서 이름·조항·사건번호가 snippet 에
+없다는 것은 흠이 아닙니다. 가리키는 조항이 source 와 다르면 SUPPORTED 가 아닙니다.
+- SUPPORTED: snippet 이 claim 의 내용을 직접 뒷받침합니다. 같은 claim 에 evidence 가 여럿이면
+  모두 이어 읽습니다. 합쳐서 claim 전체를 뒷받침하고 이 snippet 이 그 일부를 맡으면 이것입니다.
+- INSUFFICIENT: 합쳐 읽어도 claim 에 근거 없는 내용이 남거나, 이 snippet 이 claim 의 어느 부분도
+  뒷받침하지 않습니다. 애매하면 이것입니다.
+- CONTRADICTED: snippet 과 claim 이 함께 참일 수 없습니다(반대 결론, 다른 수치·기간·주체, 빠뜨린
+  예외). 내용이 모자라기만 하면 INSUFFICIENT 입니다.
+모든 n 을 하나도 빠뜨리지 말고 판정합니다. reason 에 claim 과 견준 결과를 한 문장으로 먼저 적고,
+verdict 는 그 reason 과 같은 결론으로 고릅니다.
 {_COMMON}"""
 
 RETRY_NOTE = "\n\n앞선 응답이 정해진 형식에 맞지 않았습니다. 스키마에 맞는 JSON 만 출력하세요."
@@ -142,9 +149,12 @@ def draft_prompt(
 
 
 def verify_prompt(pairs: Sequence[tuple[str, str, str]]) -> str:
-    """pairs: (주장, 확인된 출처, 구절)"""
+    """pairs: (주장, 확인된 출처, 구절). 한 문단의 인용은 함께 보여 준다."""
     items = [
-        {"n": n, "claim": claim, "source": source, "snippet": snippet}
-        for n, (claim, source, snippet) in enumerate(pairs, 1)
+        {
+            "claim": claim,
+            "evidence": [{"n": n, "source": s, "snippet": q} for n, (_, s, q) in group],
+        }
+        for claim, group in groupby(enumerate(pairs, 1), key=lambda pair: pair[1][0])
     ]
     return _tag("pairs", json.dumps(items, ensure_ascii=False, indent=1))

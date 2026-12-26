@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import signal
 import subprocess
@@ -27,13 +28,14 @@ def draft_step(prompt: str) -> dict[str, Any]:
     from tests.test_draft_workflow import ISSUES, STRUCTURED, cite, draft_of, paragraph
 
     if "<pairs>" in prompt:
-        pairs = prompt.split('"n": ')[1:]
+        pairs = json.loads(prompt.split("<pairs>")[1].split("</pairs>")[0])
         return {
             "results": [
-                {"n": int(p.split(",")[0]), "verdict": "CONTRADICTED", "reason": "구절은 5%입니다."}
-                if "10분의 1" in p
-                else {"n": int(p.split(",")[0]), "verdict": "SUPPORTED", "reason": "일치합니다."}
+                {"n": e["n"], "reason": "구절은 5%입니다.", "verdict": "CONTRADICTED"}
+                if "10분의 1" in p["claim"]
+                else {"n": e["n"], "reason": "일치합니다.", "verdict": "SUPPORTED"}
                 for p in pairs
+                for e in p["evidence"]
             ]
         }
     if "<issues>" not in prompt:

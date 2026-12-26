@@ -8,6 +8,7 @@ import json
 import re
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.agents.content import DraftContent, PairVerdict, Verdict, apply_verdicts, recheck_sources
-from app.agents.workflow import MANDATORY_RULE_QUERY, DraftWorkflowEngine
+from app.agents.prompts import verify_prompt
+from app.agents.workflow import (
+    MANDATORY_RULE_QUERY,
+    DraftWorkflowEngine,
+    _is_named,
+    _named_articles,
+)
 from app.core.config import REPO_ROOT
 from app.llm.errors import ProviderError
 from app.qa.service import escape_tags
@@ -254,6 +261,22 @@ async def test_every_query_gets_its_best_source(api: Api, monkeypatch: pytest.Mo
     assert all(str(c) in script.prompts[STEPS[2]][0] for c in firsts)
 
 
+async def test_article_named_in_a_query_is_recognized(api: Api) -> None:
+    named = _named_articles("민법 제654조 및 제615조, 주택임대차보호법 제6조의3 갱신요구")
+    act = "주택임대차보호법"
+    assert named == {("민법", "제654조"), ("민법", "제615조"), (act, "제6조의3")}
+    assert not _named_articles("차임 연체와 계약 해지")
+    chunk = next(
+        c
+        for c in await search(api, "차임이나 보증금 증액청구 한도")
+        if c.title == act and any(":제7조" in u.canonical_id for u in c.units)
+    )
+    assert _is_named(chunk, _named_articles("주택임대차보호법 제7조 증액"))
+    assert not _is_named(chunk, _named_articles("민법 제7조"))
+    addenda = replace(chunk.units[0], canonical_id="statute:x:2026-01-02:부칙9:제7조")
+    assert not _is_named(replace(chunk, units=[addenda]), {(act, "제7조")})
+
+
 async def test_precedent_is_added_without_displacing_statutes(
     api: Api, owner: AsyncEngine, tmp_path: Path
 ) -> None:
@@ -371,6 +394,19 @@ async def test_verifier_sees_only_pairs_and_its_verdict_is_shown(
         owner, "SELECT detail_json FROM audit_logs WHERE event_type = 'DRAFT_APPROVED'"
     )
     assert logged["detail_json"] == {"content_sha256": digest, "unresolved": {"contradicted": 1}}
+
+
+def test_citations_of_one_paragraph_are_judged_together() -> None:
+    prompt = verify_prompt(
+        [("가", "민법 제1조", "a"), ("가", "민법 제2조", "b"), ("나", "문서1", "c")]
+    )
+    pairs = json.loads(prompt.removeprefix("<pairs>").removesuffix("</pairs>"))
+    assert [(p["claim"], [e["n"] for e in p["evidence"]]) for p in pairs] == [
+        ("가", [1, 2]),
+        ("나", [3]),
+    ]
+    # 이유보다 판정을 먼저 쓰면 둘이 어긋나는 일이 있었다.
+    assert list(PairVerdict.model_json_schema()["properties"]) == ["n", "reason", "verdict"]
 
 
 def test_missing_and_conflicting_verdicts_take_the_worse_side() -> None:

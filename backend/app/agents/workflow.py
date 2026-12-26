@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -55,10 +56,11 @@ from app.retrieval.search import HybridRetriever, RetrievedChunk
 MAX_CALLS = 6  # 한 번의 작성(또는 수정)에서 부르는 LLM 횟수
 _LLM_STEPS = 4
 MAX_QUERIES = 8
-MAX_SOURCES = 12
+MAX_SOURCES = 15
 # 계약 조항을 다루려면 강행규정을 늘 함께 봐야 하는데, 조항 내용으로는 잘 찾아지지 않는다.
 MANDATORY_RULE_QUERY = "법에 위반된 약정으로 임차인에게 불리한 것은 효력이 없다"
 MANDATORY_RULES = 2  # 주택임대차보호법과 민법에 하나씩 있어 둘 다 앞자리에 둔다
+_LAW_OR_ARTICLE = re.compile(r"([가-힣]+법(?: ?시행령)?)|(제\d+조(?:의\d+)?)")
 MAX_PRECEDENTS = 3  # 조문 자리를 빼앗지 않게 따로 센다
 # 첨부 문서는 검색 순위와 상관없이 넣는다. 순위로 고르면 보증금·기간 같은 조항이 법령에 밀려 빠진다.
 MAX_ATTACHED_BYTES = 24_000
@@ -357,8 +359,11 @@ class DraftWorkflowEngine:
                 continue
             confident = confident or query != MANDATORY_RULE_QUERY
             precedents |= {c.chunk_id for c in found.chunks if c.is_precedent}
+            # 조문을 적어 찾았는데 그 조문을 인용한 다른 조문이 1위가 되기도 한다.
+            named = _named_articles(query)
             for rank, chunk in enumerate(found.chunks, 1):
-                if query == MANDATORY_RULE_QUERY and rank <= MANDATORY_RULES:
+                mandatory = query == MANDATORY_RULE_QUERY and rank <= MANDATORY_RULES
+                if mandatory or _is_named(chunk, named):
                     best[chunk.chunk_id] = 1
                 best[chunk.chunk_id] = min(rank, best.get(chunk.chunk_id, rank))
                 scores[chunk.chunk_id] = scores.get(chunk.chunk_id, 0.0) + 1 / (
@@ -496,12 +501,22 @@ class DraftWorkflowEngine:
         async with self._engine.connect() as conn:
             rows = await conn.execute(
                 select(
-                    Document.id, Document.masked_text, Document.title, Document.is_public_corpus
+                    Document.id,
+                    Document.masked_text,
+                    Document.title,
+                    Document.version,
+                    Document.doc_type,
+                    Document.is_public_corpus,
                 ).where(Document.id.in_(cited), allowed)
             )
             documents = {str(r.id): r for r in rows}
         texts = {key: r.masked_text for key, r in documents.items()}
-        labels = _labels(run) | {k: r.title for k, r in documents.items() if r.is_public_corpus}
+        labels = _labels(run) | {
+            # 판례의 version 은 선고일이다.
+            k: f"{r.title}({r.version})" if r.doc_type == "precedent" else r.title
+            for k, r in documents.items()
+            if r.is_public_corpus
+        }
         content, removed = recheck_sources(content, texts, run.binding)
         if not content.sections:
             raise DraftStepError("CITATION_VERIFICATION_FAILED", "본문에 남은 문단이 없습니다")
@@ -672,6 +687,22 @@ def _known(binding: dict[str, dict[str, str]]) -> set[str]:
 
 def _labels(run: _Run) -> dict[str, str]:
     return {key: f"문서{n}" for n, key in enumerate(run.row.attached_doc_ids, 1)}
+
+
+def _named_articles(query: str) -> set[tuple[str, str]]:
+    """`민법 제654조 및 제615조` → {(민법, 제654조), (민법, 제615조)}"""
+    named, law = set(), ""
+    for name, article in _LAW_OR_ARTICLE.findall(query):
+        if name:
+            law = name
+        else:
+            named.add((law, article))
+    return named
+
+
+def _is_named(chunk: RetrievedChunk, named: set[tuple[str, str]]) -> bool:
+    """부칙의 같은 번호 조문은 `…:부칙9:제3조` 라 걸리지 않는다."""
+    return any((chunk.title, u.canonical_id.split(":")[3]) in named for u in chunk.units)
 
 
 def _source_label(title: str, canonical_id: str) -> str:
