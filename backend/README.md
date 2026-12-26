@@ -104,7 +104,7 @@ uv run python -m app.cli budget calibration-report
 uv run python -m app.cli eval review --run <ID> --item b-04 --scores 2,1,2,2,1 --reason "..."
 ```
 
-초안의 한 요청은 질의응답보다 크다. `estimate` 의 "한 요청 최대"가 `request` 상한보다 크면 먼저 상한을 올린다.
+초안의 한 요청은 질의응답보다 크다. `estimate` 의 "한 요청 최대" 토큰과 비용이 `request` 의 두 상한보다 작은지 먼저 본다.
 
 - 형식상 실패(응답 잘림·형식 오류·공급자 오류)로 생긴 보류는 통과로 세지 않는다.
 - 인용은 ID 가 아니라 인용한 구절의 위치가 기대한 조항 안에 있는지로 판정한다.

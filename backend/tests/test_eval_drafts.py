@@ -235,6 +235,9 @@ async def test_failed_draft_is_recorded_and_the_run_goes_on(owner: AsyncEngine, 
         ("needs_human_review", "ISSUE_NOT_CITED"),
     ]
     assert "초안이 만들어지지 않았습니다" in render_drafts(body)
+    assert "자동 실패" not in render_drafts(body)
+    body["items"][1]["checks"]["unverified_exposed"] = 1
+    assert "자동 실패: 본문에 미검증 인용 1건" in render_drafts(body)
     assert await leftovers(owner) == [0, 0, 0]
     with pytest.raises(EvalError):
         await score_draft(owner, run_id, "t1", 1, dict.fromkeys(RUBRIC, 2), "없는 초안")
@@ -311,6 +314,7 @@ async def test_mock_mode_never_writes_a_draft(owner: AsyncEngine, make: Make) ->
     body = await load_draft_report(owner, run_id)
     assert (body["status"], body["stop_report"]["code"]) == ("failed", "MOCK_MODE")
     assert not body["metrics"]["is_measurement"] and script.calls == 0
+    assert await leftovers(owner) == [0, 0, 0]  # 시작도 못한 초안은 남기지 않는다
 
 
 async def test_scores_decide_the_verdict_and_are_audited(owner: AsyncEngine, make: Make) -> None:
@@ -346,10 +350,12 @@ async def test_estimate_covers_what_a_run_reserves(owner: AsyncEngine, make: Mak
         owner,
         "SELECT sum(reserved_input_tokens + reserved_output_tokens) AS total, "
         "max(reserved_input_tokens + reserved_output_tokens) AS largest, "
+        "max(reserved_cost_usd) AS largest_cost, "
         "sum(reserved_cost_usd) AS cost FROM token_reservations",
     )
     assert reserved[0]["total"] <= estimate.max_tokens
     assert reserved[0]["largest"] <= estimate.largest_request
+    assert reserved[0]["largest_cost"] <= estimate.largest_request_cost_usd
     assert reserved[0]["cost"] <= estimate.max_cost_usd
 
 

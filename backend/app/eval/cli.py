@@ -133,8 +133,9 @@ async def _run_drafts(args: argparse.Namespace, engine: AsyncEngine, settings: S
         item_id, tokens, cost = e.largest_draft
         print(
             f"초안 {e.drafts}건, LLM 호출 {e.calls}회(재시도 제외, 1회 실행 기준)\n"
-            f"토큰 상한 {e.max_tokens:,} (한 요청 최대 {e.largest_request:,}), "
-            f"비용 상한 ${e.max_cost_usd:.2f}\n"
+            f"토큰 상한 {e.max_tokens:,}, 비용 상한 ${e.max_cost_usd:.2f}\n"
+            f"한 요청 최대 {e.largest_request:,}토큰, ${e.largest_request_cost_usd:.3f} "
+            "(request 상한은 두 값보다 커야 한다)\n"
             f"가장 큰 1건: {item_id} {tokens:,}토큰, ${cost:.2f}\n"
             "입력은 바이트 수, 출력은 최대치, 재시도 2회까지 모두 쓴다고 본 값이다.\n"
             "앞 단계의 답이 다음 입력이 되는 몫은 토큰당 4바이트로 가정했다.\n"
@@ -319,6 +320,8 @@ def _draft_lines(item: dict[str, Any], run_id: str) -> list[str]:
     lines += ["", "### 확인이 필요하다고 적은 사실"]
     lines += [f"- {m}" for m in draft["missing_facts"]] or ["- 없음"]
     lines += ["", "### 채점 자료"]
+    if checks["unverified_exposed"]:
+        lines.append(f"- 자동 실패: 본문에 미검증 인용 {checks['unverified_exposed']}건이 남음")
     lines += [f"- 쟁점 [{'인용' if i['cited'] else '없음'}] {i['title']}" for i in checks["issues"]]
     lines += [f"- 당사자 혼선 의심: {t}" for t in checks["party_suspects"]]
     lines += [f"- 주의: {p}" for p in item["pitfalls"]]

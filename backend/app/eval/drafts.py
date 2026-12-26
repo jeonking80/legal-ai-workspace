@@ -152,6 +152,7 @@ class DraftEstimate:
     max_tokens: int
     max_cost_usd: Decimal
     largest_request: int
+    largest_request_cost_usd: Decimal
     # 가장 비싼 한 건: (문항, 토큰, 비용)
     largest_draft: tuple[str, int, Decimal]
 
@@ -253,6 +254,7 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
                     stopped = await self._write(workflow, user, draft_id)
                 except (LLMGatewayError, DraftMockModeError) as err:
                     # 실호출 차단·상한 미확정 등은 다음 문항도 똑같이 실패한다.
+                    await self._discard_unstarted(draft_id)
                     return "failed", {**at, "total": total, "code": err.code, "reason": str(err)}
                 if stopped and "report" in stopped:
                     return "paused_budget", {
@@ -375,11 +377,24 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
                     error_tags=tags,
                 )
             )
-            await conn.execute(delete(DraftStep).where(DraftStep.draft_run_id == draft_id))
-            await conn.execute(delete(DraftRun).where(DraftRun.id == draft_id))
-            documents = [uuid.UUID(d) for d in row.attached_doc_ids]
-            await conn.execute(delete(Document).where(Document.id.in_(documents)))
+            await self._delete(conn, draft_id, row.attached_doc_ids)
         return tags
+
+    async def _discard_unstarted(self, draft_id: uuid.UUID) -> None:
+        """한 단계도 하지 못한 초안은 남겨 둘 것이 없다. 재개하면 다시 만든다."""
+        async with self._engine.begin() as conn:
+            row = await load_draft(conn, draft_id, lock=True)
+            if not await conn.scalar(
+                select(DraftStep.id).where(DraftStep.draft_run_id == draft_id).limit(1)
+            ):
+                await self._delete(conn, draft_id, row.attached_doc_ids)
+
+    @staticmethod
+    async def _delete(conn: AsyncConnection, draft_id: uuid.UUID, documents: list[str]) -> None:
+        await conn.execute(delete(DraftStep).where(DraftStep.draft_run_id == draft_id))
+        await conn.execute(delete(DraftRun).where(DraftRun.id == draft_id))
+        ids = [uuid.UUID(d) for d in documents]
+        await conn.execute(delete(Document).where(Document.id.in_(ids)))
 
     # ── 사전 점검(토큰 0) ───────────────────────────────────────────────────
 
@@ -407,10 +422,13 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
             max_tokens=sum(d[1] for d in per_draft),
             max_cost_usd=sum((d[2] for d in per_draft), Decimal(0)),
             largest_request=max(d[3] for d in per_draft),
+            largest_request_cost_usd=max(d[4] for d in per_draft),
             largest_draft=largest[:3],
         )
 
-    def _bound(self, item: DraftItem, chunks: Sequence[RetrievedChunk]) -> tuple[int, Decimal, int]:
+    def _bound(
+        self, item: DraftItem, chunks: Sequence[RetrievedChunk]
+    ) -> tuple[int, Decimal, int, Decimal]:
         def filler(call: LlmCall[Any]) -> str:
             return "x" * (call.max_tokens * _BYTES_PER_TOKEN)
 
@@ -440,6 +458,7 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
             sum(tokens for _, tokens in calls),
             sum((cost for cost, _ in calls), Decimal(0)),
             max(tokens for _, tokens in calls),
+            max(cost for cost, _ in calls),
         )
 
 
