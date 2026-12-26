@@ -9,7 +9,7 @@ from app.agents.content import DraftContent, Issue
 from app.qa.service import escape_tags, render_sources
 from app.retrieval.search import RetrievedChunk
 
-PROMPT_VERSION = "draft-v2"
+PROMPT_VERSION = "draft-v3"
 DOC_NAMES = {"notice": "내용증명", "review_opinion": "계약 검토 의견서"}
 
 _COMMON = """\
@@ -32,18 +32,24 @@ ISSUES_SYSTEM = f"""\
 사실관계와 <sources> 를 보고 서면에서 다룰 쟁점을 고릅니다.
 - issues: 쟁점마다 title 과, 자료에 비추어 무엇을 확인·주장해야 하는지 point 를 적습니다.
   자료에 근거가 없는 쟁점은 넣지 않습니다. 단서·예외 규정이 있으면 함께 다룹니다.
-- missing_facts: 결론을 바꿀 수 있는데 사실관계에 없는 내용을 적습니다. 없으면 빈 배열입니다.
+- 제목이 문서1, 문서2 인 자료는 이 사건의 첨부 문서입니다. 거기 적힌 날짜·금액·기간도 사실로 씁니다.
+- missing_facts: <missing_facts> 는 첨부 문서를 보기 전에 뽑은 목록입니다. 첨부 문서에 답이 있는
+  것은 빼고, 결론을 바꿀 수 있는데 사실관계와 첨부 문서 어디에도 없는 내용을 더합니다.
+  없으면 빈 배열입니다.
 {_COMMON}"""
 
 DRAFT_SYSTEM = f"""\
 당신은 한국 주택임대차 실무자를 돕는 서면 작성 보조자입니다. 요청한 문서의 초안을 씁니다.
 <sources> 안의 자료만 법적 근거로 씁니다. 기억하고 있는 법령·판례 지식은 쓰지 않습니다.
-1. 문단마다 하나의 내용만 담습니다. 법령·계약 조항에 기댄 문단에는 그 내용을 직접 뒷받침하는
-   인용을 1개 이상 붙입니다. 사실을 적거나 요구 사항을 밝히는 문단의 citations 는 빈 배열입니다.
+1. 문단마다 하나의 내용만 담습니다. 규정의 내용을 밝히는 문단과 그것을 이 사건에 적용하는 문단을
+   나눕니다. 법령·계약 조항의 내용을 밝히는 문단에는 그 내용을 직접 뒷받침하는 인용을 1개 이상
+   붙입니다. 사실관계를 옮기거나 적용 결과·요구 사항을 밝히는 문단의 citations 는 빈 배열입니다.
 2. 인용의 chunk_id 와 canonical_citation_id 는 자료에 적힌 값을 그대로 옮깁니다.
    canonical_citation_id 는 그 chunk 의 <units> 에서 구절이 들어 있는 가장 좁은 단위를 고릅니다.
 3. quoted_span 은 자료 본문에서 연속된 구절을 글자 그대로 옮깁니다(8자 이상). 요약·수정 금지.
-4. 사실관계에 없는 날짜·금액·사건을 만들지 않습니다. 필요한데 없으면 "(확인 필요)"라고 적습니다.
+4. 제목이 문서1, 문서2 인 자료는 이 사건의 첨부 문서입니다. 필요한 날짜·금액·기간은 첨부 문서에서
+   찾아 쓰고 그 구절을 인용합니다. 사실관계와 첨부 문서 어디에도 없는 날짜·금액·사건은 만들지 않고
+   "(확인 필요)"라고 적습니다. 주어진 숫자만으로 구할 수 있는 금액은 계산식과 함께 적습니다.
 5. 자료로 뒷받침할 수 없는 법적 주장은 쓰지 않습니다. 참조 목록에 "자료 없음"이라고 적힌 조문의
    내용은 추측하지 않습니다.
 6. 판례는 선고 당시의 법령을 따른 것입니다. 자료의 현행 법령과 다르면 현행 법령을 따릅니다.
@@ -78,12 +84,18 @@ def facts_prompt(doc_type: str, facts: str) -> str:
     return f"작성할 문서: {DOC_NAMES[doc_type]}\n" + _tag("facts", facts)
 
 
-def issues_prompt(doc_type: str, facts: Sequence[str], chunks: Sequence[RetrievedChunk]) -> str:
+def issues_prompt(
+    doc_type: str,
+    facts: Sequence[str],
+    missing: Sequence[str],
+    chunks: Sequence[RetrievedChunk],
+) -> str:
     return "\n".join(
         [
             f"작성할 문서: {DOC_NAMES[doc_type]}",
             render_sources(chunks),
             _tag("facts", _lines(facts)),
+            _tag("missing_facts", _lines(missing)),
         ]
     )
 

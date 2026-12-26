@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
@@ -44,12 +44,12 @@ from app.agents.states import RUN_STEPS, STOPPED, DraftStatus, InvalidDraftState
 from app.citations.verifier import CitationVerifier
 from app.core.auth import CurrentUser, ForbiddenError
 from app.core.errors import AppError
-from app.db.models import Document, DraftStep
+from app.db.models import Document, DocumentChunk, DraftStep
 from app.ingestion.documents import UnmaskedPiiError, reject_unmasked
 from app.llm.errors import BudgetError, PiiLeakBlockedError, ProviderError
 from app.llm.gateway import LLMGateway
 from app.llm.types import LLMRequest, Message, Purpose, TaskScope
-from app.qa.service import searchable
+from app.qa.service import render_sources, searchable
 from app.retrieval.search import HybridRetriever, RetrievedChunk
 
 MAX_CALLS = 6  # 한 번의 작성(또는 수정)에서 부르는 LLM 횟수
@@ -57,6 +57,8 @@ _LLM_STEPS = 4
 MAX_QUERIES = 4
 MAX_SOURCES = 10
 MAX_PRECEDENTS = 3  # 조문 자리를 빼앗지 않게 따로 센다
+# 첨부 문서는 검색 순위와 상관없이 넣는다. 순위로 고르면 보증금·기간 같은 조항이 법령에 밀려 빠진다.
+MAX_ATTACHED_BYTES = 24_000
 EDIT, REVISE = "USER_EDITING", "AI_REVISION"
 _S = DraftStatus
 
@@ -344,10 +346,38 @@ class DraftWorkflowEngine:
                 )
         if not confident:
             raise DraftStepError("LOW_RETRIEVAL_CONFIDENCE", "관련 자료를 찾지 못했습니다")
-        ranked = sorted(scores, key=lambda c: (-scores[c], str(c)))
-        top = [c for c in ranked if c not in precedents][:MAX_SOURCES]
+        attached, omitted = await self._attached(run, scores)
+        ranked = [
+            c for c in sorted(scores, key=lambda c: (-scores[c], str(c))) if c not in attached
+        ]
+        top = [c for c in ranked if c not in precedents and c not in omitted][:MAX_SOURCES]
         top += [c for c in ranked if c in precedents][:MAX_PRECEDENTS]
-        return _Outcome({"chunk_ids": [str(c) for c in top]}, input={"queries": queries})
+        return _Outcome(
+            {"chunk_ids": [str(c) for c in (*attached, *top)], "omitted": len(omitted)},
+            input={"queries": queries},
+        )
+
+    async def _attached(
+        self, run: _Run, scores: Mapping[uuid.UUID, float]
+    ) -> tuple[list[uuid.UUID], set[uuid.UUID]]:
+        """첨부 문서의 청크를 문서 순서대로. 너무 길면 검색 점수가 높은 것부터 담는다."""
+        order = {uuid.UUID(d): n for n, d in enumerate(run.row.attached_doc_ids)}
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(
+                select(
+                    DocumentChunk.id, DocumentChunk.document_id, DocumentChunk.chunk_index
+                ).where(DocumentChunk.document_id.in_(order))
+            )
+            ids = [r.id for r in sorted(rows, key=lambda r: (order[r.document_id], r.chunk_index))]
+            chunks = _aliased(await self._retriever.load(conn, ids), run)
+        kept: set[uuid.UUID] = set()
+        left = MAX_ATTACHED_BYTES
+        for chunk in sorted(chunks, key=lambda c: -scores.get(c.chunk_id, 0.0)):
+            size = len(render_sources([chunk]).encode())
+            if size <= left:
+                kept.add(chunk.chunk_id)
+                left -= size
+        return [i for i in ids if i in kept], set(ids) - kept
 
     async def _list_issues(self, run: _Run) -> _Outcome:
         facts = StructuredFacts.model_validate(run.results[_S.FACT_STRUCTURING])
@@ -355,7 +385,10 @@ class DraftWorkflowEngine:
             run,
             ISSUES_CALL,
             prompts.issues_prompt(
-                run.row.doc_type, facts.facts, _aliased(await self._chunks(run), run)
+                run.row.doc_type,
+                facts.facts,
+                facts.missing_facts,
+                _aliased(await self._chunks(run), run),
             ),
         )
         return _Outcome(out.model_dump(mode="json"))
@@ -363,7 +396,11 @@ class DraftWorkflowEngine:
     async def _generate(self, run: _Run) -> _Outcome:
         facts = StructuredFacts.model_validate(run.results[_S.FACT_STRUCTURING])
         checklist = IssueChecklist.model_validate(run.results[_S.ISSUE_CHECKLIST])
-        missing = list(dict.fromkeys([*facts.missing_facts, *checklist.missing_facts]))
+        missing = list(checklist.missing_facts)  # 첨부 문서까지 보고 정리한 목록
+        if omitted := run.results[_S.RETRIEVAL].get("omitted"):
+            missing.append(
+                f"첨부 문서가 길어 {omitted}개 구절은 초안에 반영하지 못했습니다. 직접 확인하세요."
+            )
         chunks = await self._chunks(run)
         previous = run.row.final_draft_json if run.revising else None
         out = await self._ask(

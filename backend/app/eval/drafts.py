@@ -12,7 +12,7 @@ import re
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -29,6 +29,7 @@ from app.agents.workflow import (
     DRAFT_CALL,
     FACTS_CALL,
     ISSUES_CALL,
+    MAX_ATTACHED_BYTES,
     MAX_PRECEDENTS,
     MAX_SOURCES,
     VERIFY_CALL,
@@ -410,7 +411,6 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
                 )
             ).all()
             loaded = await self._retriever.load(conn, ids)
-        # 평가셋의 첨부 문서는 조문보다 짧아 따로 세지 않아도 상한이 유지된다.
         longest = sorted(loaded, key=_source_size, reverse=True)
         chunks = [c for c in longest if not c.is_precedent][:MAX_SOURCES]
         chunks += [c for c in longest if c.is_precedent][:MAX_PRECEDENTS]
@@ -432,12 +432,17 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
         def filler(call: LlmCall[Any]) -> str:
             return "x" * (call.max_tokens * _BYTES_PER_TOKEN)
 
+        if item.documents:  # 첨부 문서는 허용량을 다 채운다고 본다
+            document = replace(
+                chunks[0], content="x" * MAX_ATTACHED_BYTES, units=[], cross_references=[]
+            )
+            chunks = [*chunks, document]
         facts = [filler(FACTS_CALL)]
         issues = [Issue(title="", point=filler(ISSUES_CALL))]
         masked = to_aliases(item.facts, bind(item.sources, item.aliases)[FACTS])
         plans: list[tuple[LlmCall[Any], str]] = [
             (FACTS_CALL, prompts.facts_prompt(item.doc_type, masked)),
-            (ISSUES_CALL, prompts.issues_prompt(item.doc_type, facts, chunks)),
+            (ISSUES_CALL, prompts.issues_prompt(item.doc_type, facts, [], chunks)),
             (DRAFT_CALL, prompts.draft_prompt(item.doc_type, facts, issues, [], chunks)),
             (VERIFY_CALL, prompts.verify_prompt([(filler(DRAFT_CALL), "")])),
         ]

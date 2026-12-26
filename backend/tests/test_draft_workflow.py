@@ -42,7 +42,7 @@ STRUCTURED = {
     "queries": ["차임이나 보증금 증액청구 한도", "보증금 반환과 임대차 존속"],
     "missing_facts": ["계약 종료일"],
 }
-ISSUES = {"issues": [{"title": "증액 한도", "point": "20분의 1"}], "missing_facts": []}
+ISSUES = {"issues": [{"title": "증액 한도", "point": "20분의 1"}], "missing_facts": ["계약 종료일"]}
 
 
 def cite(prompt: str, span: str) -> dict[str, Any]:
@@ -181,6 +181,34 @@ async def test_private_document_tokens_become_case_aliases(api: Api) -> None:
     assert cited["quote"] == span
     stored = (await kim.get(f"/api/documents/{document}")).json()["text"]
     assert stored[cited["char_start"] : cited["char_end"]] == cited["quoted_text"]
+
+
+async def test_attached_documents_are_read_whatever_their_search_rank(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script, kim = Script(api), await api.client("kim")
+    script.issues = lambda p: {**ISSUES, "missing_facts": []}
+    clauses = ("보증금은 금 일억원", "반려동물은 사육하지")
+    script.draft = lambda p: draft_of(
+        paragraph("계약 내용이다.", cite(p, next(c for c in clauses if c in p)))
+    )
+    monkeypatch.setattr("app.agents.workflow.MAX_SOURCES", 1)
+    document = (await confirm(kim, await upload(kim))).json()["document_id"]
+    draft_id = await make_draft(kim, document)
+    await finish(kim, draft_id)
+    for name in (STEPS[2], STEPS[3]):
+        assert all(c in script.prompts[name][0] for c in clauses), name
+    # 문서를 보기 전에 뽑은 빠진 사실은 문서를 본 단계가 다시 정리한다.
+    assert "- 계약 종료일" in script.prompts[STEPS[2]][0]
+    assert (await detail(kim, draft_id))["final_draft_json"]["missing_facts"] == []
+
+    # 다 담지 못하면 빠뜨렸다고 알린다.
+    monkeypatch.setattr("app.agents.workflow.MAX_ATTACHED_BYTES", 400)
+    draft_id = await make_draft(kim, document)
+    await finish(kim, draft_id)
+    assert not all(c in script.prompts[STEPS[3]][1] for c in clauses)
+    (notice,) = (await detail(kim, draft_id))["final_draft_json"]["missing_facts"]
+    assert "첨부 문서가 길어" in notice
 
 
 async def test_precedent_is_added_without_displacing_statutes(
