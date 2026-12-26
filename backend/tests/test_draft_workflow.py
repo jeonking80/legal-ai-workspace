@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.agents.content import DraftContent, PairVerdict, Verdict, apply_verdicts, recheck_sources
-from app.agents.workflow import DraftWorkflowEngine
+from app.agents.workflow import MANDATORY_RULE_QUERY, DraftWorkflowEngine
 from app.llm.errors import ProviderError
 from app.retrieval.corpus import ingest_corpus
 from app.retrieval.indexer import Indexer
@@ -176,6 +176,7 @@ async def test_private_document_tokens_become_case_aliases(api: Api) -> None:
     assert (await finish(kim, draft_id))["status"] == "PENDING_REVIEWER_APPROVAL"
     everything = "".join(p for group in script.prompts.values() for p in group)
     assert "문서: 문서1 " in everything and "[인물" not in everything
+    assert '"source": "문서1 제1조"' in script.prompts[STEPS[4]][0]
     (cited,) = paragraphs(await detail(kim, draft_id))[0]["citations"]
     assert cited["quoted_text"] == "임대인 [인물A]과 임차인 [인물B]는"
     assert cited["quote"] == span
@@ -198,6 +199,12 @@ async def test_attached_documents_are_read_whatever_their_search_rank(
     await finish(kim, draft_id)
     for name in (STEPS[2], STEPS[3]):
         assert all(c in script.prompts[name][0] for c in clauses), name
+    # 첫 단계도 문서를 읽고 검색 문장을 쓴다. 조항을 다룰 때 필요한 강행규정은 늘 찾는다.
+    assert all(c in script.prompts[STEPS[0]][0] for c in clauses)
+    (found,) = await rows(
+        owner, "SELECT input_snapshot FROM draft_steps WHERE step_name = 'RETRIEVAL'"
+    )
+    assert found["input_snapshot"]["queries"] == [*STRUCTURED["queries"], MANDATORY_RULE_QUERY]
     # 문서를 보기 전에 뽑은 빠진 사실은 문서를 본 단계가 다시 정리한다.
     assert "- 계약 종료일" in script.prompts[STEPS[2]][0]
     assert (await detail(kim, draft_id))["final_draft_json"]["missing_facts"] == []
@@ -218,6 +225,19 @@ async def test_attached_documents_are_read_whatever_their_search_rank(
             text("UPDATE documents SET superseded_at = now() WHERE id = :d"), {"d": document}
         )
     assert (await step(kim, draft_id))["stopped"] == {"error": "SOURCES_CHANGED"}
+
+
+async def test_every_query_gets_its_best_source(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
+    """여러 질의에 두루 걸린 조문이 다른 질의의 1위를 밀어내지 않는다."""
+    script, kim = Script(api), await api.client("kim")
+    queries = [*STRUCTURED["queries"], "임차권등기명령 신청"]
+    script.facts = lambda p: {**STRUCTURED, "queries": queries}
+    firsts = {c.chunk_id: c for q in queries for c in (await search(api, q))[:1]}
+    monkeypatch.setattr("app.agents.workflow.MAX_SOURCES", len(firsts))
+    draft_id = await make_draft(kim)
+    for _ in STEPS[:3]:
+        await step(kim, draft_id)
+    assert all(str(c) in script.prompts[STEPS[2]][0] for c in firsts)
 
 
 async def test_precedent_is_added_without_displacing_statutes(
@@ -322,6 +342,7 @@ async def test_verifier_sees_only_pairs_and_its_verdict_is_shown(
     await finish(kim, draft_id)
     (prompt,) = script.prompts[STEPS[4]]
     assert "claim" in prompt and "보증금을 돌려주지" not in prompt and "<sources>" not in prompt
+    assert re.search(r'"source": "[^"]*제7조', prompt)  # 조항 번호는 확인된 출처로 견준다
     first = paragraphs(await detail(kim, draft_id))[0]
     assert first["status"] == first["citations"][0]["verdict"].lower() == "contradicted"
 

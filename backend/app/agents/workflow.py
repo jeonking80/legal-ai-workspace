@@ -54,8 +54,10 @@ from app.retrieval.search import HybridRetriever, RetrievedChunk
 
 MAX_CALLS = 6  # 한 번의 작성(또는 수정)에서 부르는 LLM 횟수
 _LLM_STEPS = 4
-MAX_QUERIES = 4
-MAX_SOURCES = 10
+MAX_QUERIES = 8
+MAX_SOURCES = 12
+# 계약 조항을 다루려면 강행규정을 늘 함께 봐야 하는데, 조항 내용으로는 잘 찾아지지 않는다.
+MANDATORY_RULE_QUERY = "법에 위반된 약정으로 임차인에게 불리한 것은 효력이 없다"
 MAX_PRECEDENTS = 3  # 조문 자리를 빼앗지 않게 따로 센다
 # 첨부 문서는 검색 순위와 상관없이 넣는다. 순위로 고르면 보증금·기간 같은 조항이 법령에 밀려 빠진다.
 MAX_ATTACHED_BYTES = 24_000
@@ -146,8 +148,9 @@ class Billing:
 
 
 FACTS_CALL = LlmCall(StructuredFacts, "light", prompts.FACTS_SYSTEM, 4_000)
-ISSUES_CALL = LlmCall(IssueChecklist, "main", prompts.ISSUES_SYSTEM, 6_000)
-DRAFT_CALL = LlmCall(GeneratedDraft, "main", prompts.DRAFT_SYSTEM, 12_000)
+ISSUES_CALL = LlmCall(IssueChecklist, "main", prompts.ISSUES_SYSTEM, 8_000)
+# 추론까지 함께 센다. 더 늘리면 llm_request_timeout_seconds 안에 끝나지 않을 수 있다.
+DRAFT_CALL = LlmCall(GeneratedDraft, "main", prompts.DRAFT_SYSTEM, 20_000)
 VERIFY_CALL = LlmCall(PairVerdicts, "light", prompts.VERIFY_SYSTEM, 10_000)
 
 
@@ -317,10 +320,13 @@ class DraftWorkflowEngine:
 
     async def _structure_facts(self, run: _Run) -> _Outcome:
         facts = to_aliases(run.row.facts_masked, run.binding[FACTS])
+        ids, _ = await self._attached(run, {})
+        async with self._engine.connect() as conn:
+            attached = _aliased(await self._retriever.load(conn, ids), run)
         out = await self._ask(
             run,
             FACTS_CALL,
-            prompts.facts_prompt(run.row.doc_type, facts),
+            prompts.facts_prompt(run.row.doc_type, facts, attached),
         )
         return _Outcome(out.model_dump(mode="json"))
 
@@ -329,29 +335,41 @@ class DraftWorkflowEngine:
         queries = [q for q in (searchable(q).strip()[:300] for q in facts.queries) if q]
         queries = queries[:MAX_QUERIES] or [searchable(facts.dispute)[:300]]
         documents = [uuid.UUID(d) for d in run.row.attached_doc_ids]
+        if documents:
+            queries.append(MANDATORY_RULE_QUERY)
         scores: dict[uuid.UUID, float] = {}
+        best: dict[uuid.UUID, int] = {}
+        private: dict[uuid.UUID, float] = {}
         precedents: set[uuid.UUID] = set()
         confident = False
         for query in queries:
             encoded = await asyncio.to_thread(self._retriever.encode, query)
             async with self._engine.connect() as conn:
-                found = await self._retriever.search(conn, encoded, documents)
+                # 첨부 문서는 따로 모두 넣으므로 공개 자료의 자리를 차지하지 않게 나눠 찾는다.
+                found = await self._retriever.search(conn, encoded)
+                if documents:
+                    own = await self._retriever.search(conn, encoded, documents)
+                    if query != MANDATORY_RULE_QUERY:
+                        confident = confident or self._retriever.is_confident(own)
+                    for rank, chunk in enumerate(own.chunks, 1):
+                        if not chunk.is_public:
+                            private[chunk.chunk_id] = private.get(chunk.chunk_id, 0.0) + 1 / rank
             if not self._retriever.is_confident(found):
                 continue
-            confident = True
+            confident = confident or query != MANDATORY_RULE_QUERY
             precedents |= {c.chunk_id for c in found.chunks if c.is_precedent}
             for rank, chunk in enumerate(found.chunks, 1):
+                best[chunk.chunk_id] = min(rank, best.get(chunk.chunk_id, rank))
                 scores[chunk.chunk_id] = scores.get(chunk.chunk_id, 0.0) + 1 / (
                     self._retriever.config.rrf_k + rank
                 )
         if not confident:
             raise DraftStepError("LOW_RETRIEVAL_CONFIDENCE", "관련 자료를 찾지 못했습니다")
-        attached, omitted = await self._attached(run, scores)
+        attached, omitted = await self._attached(run, private)
         names = [f"문서{n}" for n, d in enumerate(documents, 1) if d in omitted.values()]
-        ranked = [
-            c for c in sorted(scores, key=lambda c: (-scores[c], str(c))) if c not in attached
-        ]
-        top = [c for c in ranked if c not in precedents and c not in omitted][:MAX_SOURCES]
+        # 점수만 더하면 여러 질의에 두루 걸린 조문이 앞을 다 차지한다. 질의마다 1위부터 담는다.
+        ranked = sorted(scores, key=lambda c: (best[c], -scores[c], str(c)))
+        top = [c for c in ranked if c not in precedents][:MAX_SOURCES]
         top += [c for c in ranked if c in precedents][:MAX_PRECEDENTS]
         return _Outcome(
             {
@@ -476,13 +494,20 @@ class DraftWorkflowEngine:
         cited = {uuid.UUID(c.document_id) for _, c in content.citations()}
         async with self._engine.connect() as conn:
             rows = await conn.execute(
-                select(Document.id, Document.masked_text).where(Document.id.in_(cited), allowed)
+                select(
+                    Document.id, Document.masked_text, Document.title, Document.is_public_corpus
+                ).where(Document.id.in_(cited), allowed)
             )
-            texts = {str(r.id): r.masked_text for r in rows}
+            documents = {str(r.id): r for r in rows}
+        texts = {key: r.masked_text for key, r in documents.items()}
+        labels = _labels(run) | {k: r.title for k, r in documents.items() if r.is_public_corpus}
         content, removed = recheck_sources(content, texts, run.binding)
         if not content.sections:
             raise DraftStepError("CITATION_VERIFICATION_FAILED", "본문에 남은 문단이 없습니다")
-        pairs = [(p.text, c.quote) for p, c in content.citations()]
+        pairs = [
+            (p.text, _source_label(labels[c.document_id], c.canonical_citation_id), c.quote)
+            for p, c in content.citations()
+        ]
         truncated = max(0, len(pairs) - MAX_PAIRS)
         pairs = pairs[:MAX_PAIRS]
         verdicts = PairVerdicts(results=[])
@@ -644,9 +669,18 @@ def _known(binding: dict[str, dict[str, str]]) -> set[str]:
     return {alias for tokens in binding.values() for alias in tokens.values()}
 
 
+def _labels(run: _Run) -> dict[str, str]:
+    return {key: f"문서{n}" for n, key in enumerate(run.row.attached_doc_ids, 1)}
+
+
+def _source_label(title: str, canonical_id: str) -> str:
+    """`contract:{문서}:v1:제5조:제1항` → `문서1 제5조 제1항`"""
+    return " ".join([title, *canonical_id.split(":")[3:]])
+
+
 def _aliased(chunks: Sequence[RetrievedChunk], run: _Run) -> list[RetrievedChunk]:
     """비공개 문서의 가명을 별칭으로 바꾼다. 제목의 가명은 본문과 따로 매긴 것이라 쓰지 않는다."""
-    labels = {key: f"문서{n}" for n, key in enumerate(run.row.attached_doc_ids, 1)}
+    labels = _labels(run)
     return [
         c
         if c.is_public

@@ -441,10 +441,13 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
         issues = [Issue(title="", point=filler(ISSUES_CALL))]
         masked = to_aliases(item.facts, bind(item.sources, item.aliases)[FACTS])
         plans: list[tuple[LlmCall[Any], str]] = [
-            (FACTS_CALL, prompts.facts_prompt(item.doc_type, masked)),
+            (
+                FACTS_CALL,
+                prompts.facts_prompt(item.doc_type, masked, chunks[-1:] if item.documents else []),
+            ),
             (ISSUES_CALL, prompts.issues_prompt(item.doc_type, facts, [], chunks)),
             (DRAFT_CALL, prompts.draft_prompt(item.doc_type, facts, issues, [], chunks)),
-            (VERIFY_CALL, prompts.verify_prompt([(filler(DRAFT_CALL), "")])),
+            (VERIFY_CALL, prompts.verify_prompt([(filler(DRAFT_CALL), "", "")])),
         ]
         calls = []
         for call, prompt in plans:

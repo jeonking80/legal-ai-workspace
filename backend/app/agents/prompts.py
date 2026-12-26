@@ -9,7 +9,7 @@ from app.agents.content import DraftContent, Issue
 from app.qa.service import escape_tags, render_sources
 from app.retrieval.search import RetrievedChunk
 
-PROMPT_VERSION = "draft-v4"
+PROMPT_VERSION = "draft-v5"
 DOC_NAMES = {"notice": "내용증명", "review_opinion": "계약 검토 의견서"}
 
 _COMMON = """\
@@ -20,11 +20,14 @@ _COMMON = """\
 
 FACTS_SYSTEM = f"""\
 당신은 한국 주택임대차 실무자를 돕는 보조자입니다. <facts> 의 사실관계를 정리합니다.
-- facts: 적힌 사실만 시간 순서대로 한 문장씩 나눕니다. 법률 판단이나 추측을 더하지 않습니다.
+- facts: <facts> 에 적힌 사실만 시간 순서대로 한 문장씩 나눕니다.
+  법률 판단이나 추측을 더하지 않습니다.
 - dispute: 다툼의 핵심을 한 문장으로 적습니다.
-- queries: 관련 법령·계약 조항을 찾을 검색 문장을 1~4개, 각 100자 안쪽으로 적습니다.
-  대괄호 표기는 넣지 않습니다.
-- missing_facts: 문서를 쓰는 데 꼭 필요하지만 적혀 있지 않은 사실을 적습니다. 없으면 빈 배열입니다.
+- queries: 관련 법령을 찾을 검색 문장을 1~8개, 각 100자 안쪽으로 적습니다. 한 문장에 한 쟁점만 담고
+  법령에서 쓰는 말로 적습니다. <attached> 에 이 사건에서 문제 될 조항이나 특약이 있으면 그 주제마다
+  하나씩 적습니다. 대괄호 표기는 넣지 않습니다.
+- missing_facts: 문서를 쓰는 데 꼭 필요하지만 <facts> 와 <attached> 어디에도 없는 사실을 적습니다.
+  없으면 빈 배열입니다.
 {_COMMON}"""
 
 ISSUES_SYSTEM = f"""\
@@ -68,6 +71,8 @@ DRAFT_SYSTEM = f"""\
 VERIFY_SYSTEM = f"""\
 당신은 서면의 주장과 인용 구절이 맞는지 따로 확인하는 검증자입니다.
 <pairs> 의 각 쌍에서 claim 이 snippet 만으로 뒷받침되는지 판정합니다. 배경지식은 쓰지 않습니다.
+source 는 프로그램이 확인한 snippet 의 출처입니다. claim 에 적힌 문서 이름과 조항 번호만 source 와
+견주고, 내용은 snippet 으로 판정합니다. 가리키는 조항이 source 와 다르면 SUPPORTED 가 아닙니다.
 - SUPPORTED: snippet 이 claim 의 법적 내용을 직접 뒷받침합니다.
 - INSUFFICIENT: 관련은 있지만 snippet 만으로는 claim 을 끌어낼 수 없습니다. 애매하면 이것입니다.
 - CONTRADICTED: snippet 이 claim 과 어긋납니다(반대 결론, 다른 수치·기간·주체, 빠뜨린 예외).
@@ -85,8 +90,11 @@ def _lines(items: Sequence[str]) -> str:
     return "\n".join(f"- {i}" for i in items)
 
 
-def facts_prompt(doc_type: str, facts: str) -> str:
-    return f"작성할 문서: {DOC_NAMES[doc_type]}\n" + _tag("facts", facts)
+def facts_prompt(doc_type: str, facts: str, attached: Sequence[RetrievedChunk]) -> str:
+    parts = [f"작성할 문서: {DOC_NAMES[doc_type]}", _tag("facts", facts)]
+    if attached:
+        parts.append(_tag("attached", "\n\n".join(f"[{c.title}]\n{c.content}" for c in attached)))
+    return "\n".join(parts)
 
 
 def issues_prompt(
@@ -133,6 +141,10 @@ def draft_prompt(
     return "\n".join(parts)
 
 
-def verify_prompt(pairs: Sequence[tuple[str, str]]) -> str:
-    items = [{"n": n, "claim": c, "snippet": s} for n, (c, s) in enumerate(pairs, 1)]
+def verify_prompt(pairs: Sequence[tuple[str, str, str]]) -> str:
+    """pairs: (주장, 확인된 출처, 구절)"""
+    items = [
+        {"n": n, "claim": claim, "source": source, "snippet": snippet}
+        for n, (claim, source, snippet) in enumerate(pairs, 1)
+    ]
     return _tag("pairs", json.dumps(items, ensure_ascii=False, indent=1))

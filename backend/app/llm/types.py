@@ -51,7 +51,7 @@ class LLMRequest(BaseModel):
     prompt_version: str
     system: str
     messages: tuple[Message, ...] = Field(min_length=1)
-    max_output_tokens: int = Field(gt=0, le=16_000)
+    max_output_tokens: int = Field(gt=0, le=20_000)
     response_schema: dict[str, Any] | None = None
     allow_fallback: bool = False
     user_id: uuid.UUID | None = None
