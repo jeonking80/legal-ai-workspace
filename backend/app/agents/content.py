@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence, Set
@@ -17,7 +18,8 @@ from app.citations.verifier import Citation, CitationVerifier, RejectReason
 MAX_PAIRS = 60
 # 인용 없이 법령·조항·판례를 말하는 문단은 확인이 필요하다고 표시한다.
 _LEGAL_MENTION = re.compile(
-    r"제\s*\d+\s*조|법률|법령|시행령|판례|대법원|[가-힣]{2,}법(?![가-힣]{2}|적|인|원|정)"
+    r"제\s*\d+\s*조|법률|법령|시행령|판례|대법원"
+    r"|(?:(?<![가-힣])[민상형세헌]|[가-힣]+[가-힣](?<![방불위편수용문기적입합]))법(?![적인원정])"
 )
 
 
@@ -125,6 +127,10 @@ class DraftContent(_Output):
         return [(p, c) for s in self.sections for p in s.paragraphs for c in p.citations]
 
 
+def _display(quoted_text: str, aliases: Mapping[str, str] | None) -> str:
+    return quoted_text if aliases is None else to_aliases(quoted_text, aliases)
+
+
 # ── 1차: 생성 직후 인용 연결 ─────────────────────────────────────────────────
 
 
@@ -156,16 +162,13 @@ def link_citations(
                     rejected.append(found)
                     continue
                 count += 1
-                aliases = binding.get(str(found.document_id))
                 citations.append(
                     DraftCitation(
                         id=f"c{count}",
                         document_id=str(found.document_id),
                         canonical_citation_id=found.canonical_citation_id,
                         quoted_text=found.quoted_text,
-                        quote=to_aliases(found.quoted_text, aliases)
-                        if aliases is not None
-                        else found.quoted_text,
+                        quote=_display(found.quoted_text, binding.get(str(found.document_id))),
                         char_start=found.char_start,
                         char_end=found.char_end,
                         span_sha256=found.span_sha256,
@@ -193,15 +196,20 @@ def link_citations(
 # ── 재검증 ───────────────────────────────────────────────────────────────────
 
 
-def recheck_sources(content: DraftContent, texts: Mapping[str, str]) -> tuple[DraftContent, int]:
+def recheck_sources(
+    content: DraftContent, texts: Mapping[str, str], binding: Mapping[str, Mapping[str, str]]
+) -> tuple[DraftContent, int]:
     """저장된 인용이 지금도 기준본과 글자까지 같은지 다시 본다(토큰 0). texts: 허용된 문서만."""
 
     def holds(c: DraftCitation) -> bool:
         source = texts.get(c.document_id)
         return (
             source is not None
+            and 0 <= c.char_start < c.char_end <= len(source)
             and source[c.char_start : c.char_end] == c.quoted_text
             and hashlib.sha256(c.quoted_text.encode()).hexdigest() == c.span_sha256
+            # 2차 검증과 화면은 별칭으로 바꾼 구절을 쓴다.
+            and c.quote == _display(c.quoted_text, binding.get(c.document_id))
         )
 
     removed = 0
@@ -300,7 +308,8 @@ class EditedDraft(_Output):
 
 
 def apply_edit(current: DraftContent, edited: EditedDraft) -> DraftContent:
-    """글은 자유롭게 고치되 인용은 이미 확인된 것만 다시 쓸 수 있다. 판정은 모두 지운다."""
+    """글은 자유롭게 고치되 인용은 이미 확인된 것만 다시 쓸 수 있다. 판정과 id 는 새로 매긴다."""
+    ids = itertools.count(1)
     known = {
         c.id: c.model_copy(update={"verdict": None, "reason": ""}) for _, c in current.citations()
     }
@@ -310,7 +319,13 @@ def apply_edit(current: DraftContent, edited: EditedDraft) -> DraftContent:
             DraftSection(
                 heading=s.heading,
                 paragraphs=[
-                    DraftParagraph(text=p.text, citations=[known[i] for i in p.citation_ids])
+                    DraftParagraph(
+                        text=p.text,
+                        citations=[
+                            known[i].model_copy(update={"id": f"c{next(ids)}"})
+                            for i in dict.fromkeys(p.citation_ids)
+                        ],
+                    )
                     for p in s.paragraphs
                 ],
             )

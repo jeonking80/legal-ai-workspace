@@ -85,6 +85,7 @@ class _Run:
     """한 단계를 실행하는 동안의 상태."""
 
     row: Row[Any]
+    step: DraftStatus  # 멈춘 초안이면 row.status 와 다르다(재개할 단계)
     user: CurrentUser
     attempt: int
     results: dict[str, dict[str, Any]]  # 단계별 마지막 성공 결과
@@ -118,11 +119,13 @@ class DraftWorkflowEngine:
     # ── 실행 ─────────────────────────────────────────────────────────────────
 
     async def run(self, user: CurrentUser, draft_id: uuid.UUID) -> dict[str, Any]:
+        # 잠금부터 잡으면 권한 없는 사람이 실행 중인지 알 수 있다.
+        async with self._engine.connect() as conn:
+            _check_runner(user, await load_draft(conn, draft_id))
         async with self._exclusive(draft_id):
             run = await self._begin(user, draft_id)
-            step = _S(run.row.status)
             try:
-                outcome = await self._execute(step, run)
+                outcome = await self._execute(run)
                 # LLM 이 지어낸 번호가 개인정보 형식이면 저장하지 않는다.
                 reject_unmasked(*_strings(outcome.result))
             except BudgetError as err:
@@ -147,17 +150,15 @@ class DraftWorkflowEngine:
                 await conn.execute(select(func.pg_advisory_unlock(key)))
 
     async def _begin(self, user: CurrentUser, draft_id: uuid.UUID) -> _Run:
-        async with self._engine.begin() as conn:
-            row = await load_draft(conn, draft_id, lock=True)
-            assigned = user.role == "reviewer" and row.reviewer_id == user.id
-            if row.author_id != user.id and not assigned:
-                raise ForbiddenError("이 초안을 진행할 권한이 없습니다")
-            if row.status in STOPPED:
-                target = _S(row.resume_step)
-                check_move(row.status, target, row.resume_step)
-                await update_draft(conn, draft_id, status=target, resume_step=None)
-                row = await load_draft(conn, draft_id)
-            elif row.status not in RUN_STEPS:
+        """실행할 단계만 정한다. 상태는 결과를 저장할 때 바꿔야 도중에 끊겨도 재개 지점이 남는다."""
+        async with self._engine.connect() as conn:
+            row = await load_draft(conn, draft_id)
+            _check_runner(user, row)
+            step = _S(row.status)
+            if step in STOPPED:
+                step = _S(row.resume_step)
+                check_move(row.status, step, row.resume_step)
+            elif step not in RUN_STEPS:
                 raise InvalidDraftStateError(
                     f"지금 상태({row.status})에서는 실행할 단계가 없습니다"
                 )
@@ -175,8 +176,9 @@ class DraftWorkflowEngine:
                 results[past.step_name] = past.output_snapshot["result"]
         return _Run(
             row=row,
+            step=step,
             user=user,
-            attempt=1 + sum(p.step_name == row.status for p in history),
+            attempt=1 + sum(p.step_name == step for p in history),
             results=results,
             instruction=instruction,
             revising=revising,
@@ -184,9 +186,9 @@ class DraftWorkflowEngine:
         )
 
     async def _advance(self, run: _Run, outcome: _Outcome) -> dict[str, Any]:
-        step = _S(run.row.status)
+        step = run.step
         following = (*RUN_STEPS[1:], _S.PENDING_REVIEWER_APPROVAL)[RUN_STEPS.index(step)]
-        values: dict[str, Any] = {"status": following}
+        values: dict[str, Any] = {"status": following, "resume_step": None}
         if outcome.content is not None:
             stored = outcome.content.model_dump(mode="json")
             verified = step is _S.INDEPENDENT_VERIFICATION
@@ -204,7 +206,7 @@ class DraftWorkflowEngine:
         return {"status": following, "resume_step": None, "stopped": None}
 
     async def _stop(self, run: _Run, status: DraftStatus, stop: dict[str, Any]) -> dict[str, Any]:
-        step = run.row.status
+        step = run.step
         await self._save(run, {"status": status, "resume_step": step}, {"calls": run.calls, **stop})
         return {"status": status, "resume_step": step, "stopped": stop}
 
@@ -217,10 +219,14 @@ class DraftWorkflowEngine:
         input_snapshot: dict[str, Any] | None = None,
         citation_report: dict[str, Any] | None = None,
     ) -> None:
-        step, draft_id = run.row.status, run.row.id
+        step, draft_id = run.step, run.row.id
         async with self._engine.begin() as conn:
             current = await load_draft(conn, draft_id, lock=True)
-            check_move(current.status, values["status"])
+            if current.status in STOPPED:
+                check_move(current.status, step, current.resume_step)
+            elif current.status != step:
+                raise InvalidDraftStateError("그사이 초안의 상태가 바뀌었습니다")
+            check_move(step, values["status"])
             await conn.execute(
                 insert(DraftStep).values(
                     draft_run_id=draft_id,
@@ -248,8 +254,8 @@ class DraftWorkflowEngine:
 
     # ── 단계 ─────────────────────────────────────────────────────────────────
 
-    async def _execute(self, step: DraftStatus, run: _Run) -> _Outcome:
-        match step:
+    async def _execute(self, run: _Run) -> _Outcome:
+        match run.step:
             case _S.FACT_STRUCTURING:
                 return await self._structure_facts(run)
             case _S.RETRIEVAL:
@@ -375,8 +381,12 @@ class DraftWorkflowEngine:
                 select(Document.id, Document.masked_text).where(Document.id.in_(cited), allowed)
             )
             texts = {str(r.id): r.masked_text for r in rows}
-        content, removed = recheck_sources(content, texts)
-        pairs = [(p.text, c.quote) for p, c in content.citations()][:MAX_PAIRS]
+        content, removed = recheck_sources(content, texts, run.binding)
+        if not content.sections:
+            raise DraftStepError("CITATION_VERIFICATION_FAILED", "본문에 남은 문단이 없습니다")
+        pairs = [(p.text, c.quote) for p, c in content.citations()]
+        truncated = max(0, len(pairs) - MAX_PAIRS)
+        pairs = pairs[:MAX_PAIRS]
         verdicts = PairVerdicts(results=[])
         if pairs:
             verdicts = await self._ask(
@@ -390,7 +400,7 @@ class DraftWorkflowEngine:
         content = apply_verdicts(content, verdicts.results)
         return _Outcome(
             verdicts.model_dump(mode="json"),
-            citation_report=report(content, removed),
+            citation_report={**report(content, removed), "truncated_pairs": truncated},
             content=content,
         )
 
@@ -423,7 +433,7 @@ class DraftWorkflowEngine:
                     purpose=Purpose.DRAFT,
                     task_scope=TaskScope.DRAFT_AGENT,
                     task_id=str(run.row.id),
-                    step_name=run.row.status,
+                    step_name=run.step,
                     tier=tier,
                     prompt_version=version,
                     system=system,
@@ -494,6 +504,12 @@ class DraftWorkflowEngine:
             await update_draft(
                 conn, draft_id, status=_S.DRAFT_GENERATION, verified_content_sha256=None
             )
+
+
+def _check_runner(user: CurrentUser, row: Row[Any]) -> None:
+    assigned = user.role == "reviewer" and row.reviewer_id == user.id
+    if row.author_id != user.id and not assigned:
+        raise ForbiddenError("이 초안을 진행할 권한이 없습니다")
 
 
 async def _for_edit(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import uuid
 from collections.abc import Callable
@@ -13,7 +14,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.agents.content import DraftContent, PairVerdict, Verdict, apply_verdicts
+from app.agents.content import DraftContent, PairVerdict, Verdict, apply_verdicts, recheck_sources
 from app.agents.workflow import DraftWorkflowEngine
 from app.llm.errors import ProviderError
 from tests.helpers import events, gateway, rows, set_policies
@@ -266,7 +267,13 @@ def test_missing_and_conflicting_verdicts_take_the_worse_side() -> None:
     assert [p.status for p in result.sections[0].paragraphs] == ["contradicted", "insufficient"]
 
 
-async def test_tampered_quote_is_removed_before_verification(api: Api, owner: AsyncEngine) -> None:
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("quoted_text", '"바뀐 구절"'), ("quote", '"바뀐 구절"'), ("char_start", "-5")],
+)
+async def test_tampered_quote_is_removed_before_verification(
+    api: Api, owner: AsyncEngine, field: str, value: str
+) -> None:
     Script(api)
     kim = await api.client("kim")
     draft_id = await make_draft(kim)
@@ -276,13 +283,79 @@ async def test_tampered_quote_is_removed_before_verification(api: Api, owner: As
         await conn.execute(
             text(
                 "UPDATE draft_runs SET final_draft_json = jsonb_set(final_draft_json, "
-                "'{sections,0,paragraphs,0,citations,0,quoted_text}', '\"바뀐 구절\"')"
-            )
+                "ARRAY['sections','0','paragraphs','0','citations','0',:field], "
+                "CAST(:value AS jsonb))"
+            ),
+            {"field": field, "value": value},
         )
     await step(kim, draft_id)
     shown = await detail(kim, draft_id)
     assert [p["status"] for p in paragraphs(shown)] == ["uncited"]
     assert shown["final_draft_json"]["excluded"][0]["reason"] == "CITATION_REJECTED"
+
+
+def test_negative_offsets_never_match_from_the_end() -> None:
+    source = "앞부분 그리고 마지막 구절"
+    span = source[-5:-1]
+    citation = {
+        "id": "c1",
+        "document_id": "d",
+        "canonical_citation_id": "u",
+        "quoted_text": span,
+        "quote": span,
+        "char_start": -5,
+        "char_end": -1,
+        "span_sha256": hashlib.sha256(span.encode()).hexdigest(),
+    }
+    section = {"heading": "h", "paragraphs": [{"text": "x", "citations": [citation]}]}
+    content = DraftContent.model_validate(
+        {"title": "t", "sections": [section], "excluded": [], "missing_facts": []}
+    )
+    checked, removed = recheck_sources(content, {"d": source}, {})
+    assert (removed, checked.sections) == (1, [])
+
+
+async def test_draft_left_without_a_body_is_not_sent_to_review(
+    api: Api, owner: AsyncEngine
+) -> None:
+    script, kim = Script(api), await api.client("kim")
+    script.draft = lambda p: draft_of(paragraph("한도를 지켜야 한다.", cite(p, LIMIT)))
+    draft_id = await make_draft(kim)
+    for _ in STEPS[:4]:
+        await step(kim, draft_id)
+    async with owner.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE draft_runs SET final_draft_json = jsonb_set(final_draft_json, "
+                "'{sections,0,paragraphs,0,citations,0,char_end}', '1')"
+            )
+        )
+    body = await step(kim, draft_id)
+    assert (body["status"], body["resume_step"]) == ("FAILED", "INDEPENDENT_VERIFICATION")
+    assert body["stopped"] == {"error": "CITATION_VERIFICATION_FAILED"}
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("민법에 따라 반환해야 합니다.", True),
+        ("상법 규정에 의거", True),
+        ("주택임대차보호법에서는 이를 금지한다", True),
+        ("해결방법을 알려 주시기 바랍니다", False),
+        ("임대인은 법인이다", False),
+    ],
+)
+def test_law_names_without_a_source_are_flagged(body: str, expected: bool) -> None:
+    content = DraftContent.model_validate(
+        {
+            "title": "t",
+            "sections": [{"heading": "h", "paragraphs": [{"text": body, "citations": []}]}],
+            "excluded": [],
+            "missing_facts": [],
+        }
+    )
+    status = apply_verdicts(content, []).sections[0].paragraphs[0].status
+    assert status == ("needs_source" if expected else "uncited")
 
 
 # ── 중단과 재개 ──────────────────────────────────────────────────────────────
@@ -382,6 +455,9 @@ async def test_same_draft_cannot_run_twice_at_once(api: Api) -> None:
     await started.wait()
     res = await kim.post(f"/api/drafts/{draft_id}/run")
     assert (res.status_code, res.json()["code"]) == (409, "DRAFT_BUSY")
+    # 권한 없는 사람에게는 실행 중인지도 알리지 않는다.
+    lee = await api.client("lee")
+    assert (await lee.post(f"/api/drafts/{draft_id}/run")).status_code == 403
     release.set()
     assert (await first)["status"] == "RETRIEVAL"
     assert script.calls == 1
@@ -403,6 +479,28 @@ async def test_configuration_errors_leave_the_draft_as_is(
     assert (res.status_code, res.json()["code"]) == (503, "MOCK_MODE")
     assert (await detail(kim, draft_id))["status"] == "FACT_STRUCTURING"
     assert await rows(owner, "SELECT id FROM draft_steps") == []
+
+
+@pytest.mark.parametrize("status", ["PAUSED_BUDGET", "FAILED"])
+async def test_configuration_error_keeps_the_resume_point(
+    api: Api, owner: AsyncEngine, status: str
+) -> None:
+    script, kim = Script(api), await api.client("kim")
+    draft_id = await make_draft(kim)
+    async with owner.begin() as conn:
+        await conn.execute(
+            text("UPDATE draft_runs SET status = :s, resume_step = 'FACT_STRUCTURING'"),
+            {"s": status},
+        )
+    await set_policies(owner, draft_agent={"calibration_status": "pending", "max_tokens": None})
+    assert (await kim.post(f"/api/drafts/{draft_id}/run")).status_code == 503
+    stored = await rows(owner, "SELECT status, resume_step FROM draft_runs")
+    assert stored == [{"status": status, "resume_step": "FACT_STRUCTURING"}]
+    await set_policies(owner)
+    assert (await step(kim, draft_id))["status"] == "RETRIEVAL"
+    stored = await rows(owner, "SELECT status, resume_step FROM draft_runs")
+    assert stored == [{"status": "RETRIEVAL", "resume_step": None}]
+    assert script.calls == 1
 
 
 async def test_only_author_or_assigned_reviewer_can_run(api: Api, owner: AsyncEngine) -> None:
@@ -451,9 +549,20 @@ async def test_direct_edit_must_be_verified_again(api: Api, owner: AsyncEngine) 
     stale = {**good, "expected_content_sha256": "0" * 64}
     assert await edit(kim, stale) == (409, "VERSION_CONFLICT")
 
+    empty = {**good, "sections": [{"heading": "요구", "paragraphs": []}]}
+    assert (await edit(kim, empty))[0] == 422
+    assert (await edit(kim, with_text("  ")))[0] == 422
+    long = {"text": "가" * 3_000, "citation_ids": []}
+    huge = {**good, "sections": [{"heading": "요구", "paragraphs": [long] * 17}]}
+    assert (await edit(kim, huge))[0] == 422
+
     script.verdict = "INSUFFICIENT"
-    assert await edit(kim, with_text("한도는 10분의 1이다.", ["c1"])) == (204, None)
+    cited = {"text": "한도는 10분의 1이다.", "citation_ids": ["c1", "c1"]}
+    twice = {**good, "sections": [{"heading": "요구", "paragraphs": [cited, cited]}]}
+    assert await edit(kim, twice) == (204, None)
     during = await detail(kim, draft_id)
+    # 한 문단에서는 한 번만, 다른 문단에서 또 쓰면 새 id 를 받는다.
+    assert [[c["id"] for c in p["citations"]] for p in paragraphs(during)] == [["c1"], ["c2"]]
     assert during["status"] == "INDEPENDENT_VERIFICATION"
     assert during["verified_content_sha256"] is None
     old = {"expected_content_sha256": before["verified_content_sha256"]}

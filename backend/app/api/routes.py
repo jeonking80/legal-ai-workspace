@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from typing import Annotated, Any
+from typing import Annotated, Any, Self
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from starlette.datastructures import UploadFile
 
 from app.agents.content import EditedDraft
@@ -21,6 +21,7 @@ from app.qa.service import MAX_QUESTION_CHARS, QaResult, prepare_text
 
 router = APIRouter(prefix="/api")
 # 멀티파트 경계·헤더 여유분
+MAX_EDIT_CHARS = 50_000
 MAX_REQUEST_BYTES = MAX_FILE_BYTES + 64 * 1024
 
 
@@ -315,7 +316,7 @@ class EditedParagraphBody(_Body):
 
 class EditedSectionBody(_Body):
     heading: Annotated[Normalized, Field(max_length=200)]
-    paragraphs: list[EditedParagraphBody] = Field(max_length=50)
+    paragraphs: list[EditedParagraphBody] = Field(min_length=1, max_length=50)
 
 
 class EditBody(_Body):
@@ -324,6 +325,14 @@ class EditBody(_Body):
     sections: list[EditedSectionBody] = Field(min_length=1, max_length=30)
     # 탐지된 부분이 개인정보가 아니라고 사용자가 확인했음. 번호·이메일 형식은 그래도 막는다.
     pii_confirmed: bool = False
+
+    @model_validator(mode="after")
+    def _limit_total(self) -> Self:
+        texts = [self.title, *(s.heading for s in self.sections)]
+        texts += [p.text for s in self.sections for p in s.paragraphs]
+        if sum(map(len, texts)) > MAX_EDIT_CHARS:
+            raise ValueError(f"초안은 {MAX_EDIT_CHARS:,}자까지 저장할 수 있습니다")
+        return self
 
 
 @router.post("/drafts/{draft_id}/edit", status_code=204)
