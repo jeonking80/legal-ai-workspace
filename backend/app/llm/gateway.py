@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.core.aio import uninterrupted
 from app.core.config import Settings
 from app.llm.cache import ResponseCache, cache_key
 from app.llm.catalog import ModelCatalog, ModelSpec
@@ -26,16 +27,6 @@ from app.pii.patterns import scan_kinds
 
 logger = logging.getLogger(__name__)
 _UUID = re.compile(r"(?<![0-9a-f-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f-])")
-
-
-async def _uninterrupted[T](coro: Coroutine[Any, Any, T]) -> T:
-    """호출자가 취소돼도 정산을 끝까지 수행한 뒤 취소를 전파한다."""
-    task = asyncio.ensure_future(coro)
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await task
-        raise
 
 
 class LLMGateway:
@@ -109,7 +100,7 @@ class LLMGateway:
         provider = self._provider(spec)
         reservation = await self._breaker.reserve(req, spec, fallback_used=fallback_used)
         response = await self._invoke(provider, req, spec, reservation)
-        await _uninterrupted(
+        await uninterrupted(
             self._breaker.settle(reservation, spec, response.input_tokens, response.output_tokens)
         )
         result = self._result(response, spec, source="live", fallback_used=fallback_used)
@@ -132,20 +123,20 @@ class LLMGateway:
                 return await provider.generate(req, spec, timeout)
         except ProviderError as err:
             if classify(err) is ErrorClass.HARD_STOP:
-                raise await _uninterrupted(
+                raise await uninterrupted(
                     self._breaker.hard_stop_for_provider(reservation, req, spec.provider)
                 ) from err
             if err.maybe_billed:
-                await _uninterrupted(self._breaker.settle_estimated(reservation, spec))
+                await uninterrupted(self._breaker.settle_estimated(reservation, spec))
             else:
-                await _uninterrupted(self._breaker.release(reservation))
+                await uninterrupted(self._breaker.release(reservation))
             raise
         except TimeoutError as err:
-            await _uninterrupted(self._breaker.settle_estimated(reservation, spec))
+            await uninterrupted(self._breaker.settle_estimated(reservation, spec))
             raise ProviderError(spec.provider, "", error_type="Timeout", maybe_billed=True) from err
         except BaseException:
             # 취소·예상 못 한 예외: 과금 여부를 모르므로 추정치를 남긴다.
-            await _uninterrupted(self._breaker.settle_estimated(reservation, spec))
+            await uninterrupted(self._breaker.settle_estimated(reservation, spec))
             raise
 
     @staticmethod

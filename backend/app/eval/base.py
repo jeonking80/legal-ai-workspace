@@ -12,6 +12,7 @@ from sqlalchemy import and_, func, insert, not_, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.aiconfig.config import AiConfig, load_config
+from app.core.aio import uninterrupted
 from app.core.audit import write_audit
 from app.core.errors import AppError
 from app.db.models import (
@@ -85,7 +86,7 @@ class RunnerBase[I: ItemBase](ABC):
         self._progress = progress
 
     @abstractmethod
-    async def _config(self, conn: AsyncConnection, config: AiConfig) -> dict[str, Any]:
+    async def conditions(self, conn: AsyncConnection, config: AiConfig) -> dict[str, Any]:
         """같은 조건인지 비교할 수 있게 결과를 바꿀 수 있는 값을 모두 남긴다."""
 
     @abstractmethod
@@ -133,7 +134,7 @@ class RunnerBase[I: ItemBase](ABC):
                     id=run_id,
                     dataset_id=dataset_id,
                     item_ids=[i.id for i in items],
-                    config_json=await self._config(conn, config),
+                    config_json=await self.conditions(conn, config),
                     config_id=config.id,
                     triggered_by=actor.id,
                     purpose=purpose.value,
@@ -160,7 +161,7 @@ class RunnerBase[I: ItemBase](ABC):
             if run.status == "completed":
                 raise EvalError("이미 끝난 실행입니다")
             # 지금 운영 중인 버전이 아니라 이 실행을 시작할 때의 버전을 쓴다.
-            config = await self._config(conn, await load_config(conn, run.config_id))
+            config = await self.conditions(conn, await load_config(conn, run.config_id))
             if (run.config_json, run.llm_mode) != (config, self._mode):
                 raise EvalError(
                     "모델·프롬프트·검색 설정 또는 자료가 바뀌어 이어서 실행할 수 없습니다"
@@ -178,9 +179,7 @@ class RunnerBase[I: ItemBase](ABC):
         try:
             status, stopped = await self._loop(run_id, lock)
         finally:
-            # 잠금을 잃었으면 다른 곳에서 이미 이어 하고 있을 수 있으므로 건드리지 않는다.
-            if await lock.alive():
-                await self._finish(run_id, status, stopped)
+            await uninterrupted(self._finish(run_id, lock, status, stopped))
 
     async def remaining(self, run_id: uuid.UUID) -> list[I]:
         """이어 할 때 돌릴 문항. 반복 실행이면 남은 회차마다 한 번씩 들어 있다."""
@@ -194,7 +193,12 @@ class RunnerBase[I: ItemBase](ABC):
         dataset = self.dataset_type.model_validate(await dataset_json(conn, run.dataset_id))
         return dataset.select(run.item_ids)
 
-    async def _finish(self, run_id: uuid.UUID, status: str, stopped: dict[str, Any] | None) -> None:
+    async def _finish(
+        self, run_id: uuid.UUID, lock: EvalLock, status: str, stopped: dict[str, Any] | None
+    ) -> None:
+        # 잠금을 잃었으면 다른 곳에서 이미 이어 하고 있을 수 있으므로 건드리지 않는다.
+        if not await lock.alive():
+            return
         async with self._engine.begin() as conn:
             await conn.execute(
                 update(EvalRun)

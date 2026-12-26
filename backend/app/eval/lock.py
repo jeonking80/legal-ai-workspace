@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.core.aio import uninterrupted
 from app.core.errors import AppError
 
 _GLOBAL = "eval:global"
@@ -89,8 +90,12 @@ class EvalLock:
         if self.released:
             return
         self.released = True
+        await uninterrupted(self._release())
+
+    async def _release(self) -> None:
         try:
             await self._conn.execute(select(func.pg_advisory_unlock_all()))
         except SQLAlchemyError:
             await self._conn.invalidate()
-        await self._conn.close()
+        finally:
+            await self._conn.close()

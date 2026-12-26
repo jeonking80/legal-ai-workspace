@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -125,6 +125,7 @@ class EvalRunner(RunnerBase[Item]):
                         "code": err.code,
                         "reason": str(err),
                     }
+                await lock.check()
                 await self._save_item(run_id, item, repeat_idx, generated, found, result)
                 done.add((item.id, repeat_idx))
                 self._progress(f"[{len(done)}/{total}] {item.id} {result.verdict} {result.tags}")
@@ -175,7 +176,7 @@ class EvalRunner(RunnerBase[Item]):
 
     # ── DB ──────────────────────────────────────────────────────────────────
 
-    async def _config(self, conn: AsyncConnection, config: AiConfig) -> dict[str, Any]:
+    async def conditions(self, conn: AsyncConnection, config: AiConfig) -> dict[str, Any]:
         qa = self._qa.using(config)
         return {
             "config_version": qa.engine_version,
@@ -230,7 +231,10 @@ class EvalRunner(RunnerBase[Item]):
                 .on_conflict_do_update(
                     index_elements=["eval_run_id", "item_id", "repeat_idx"],
                     set_=values,
-                    where=EvalRunItem.human_verdict.is_(None),
+                    where=and_(
+                        EvalRunItem.error_tags == [ProviderError.code],
+                        EvalRunItem.human_verdict.is_(None),
+                    ),
                 )
             )
 

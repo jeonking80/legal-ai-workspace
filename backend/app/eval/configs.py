@@ -9,11 +9,11 @@ from pathlib import Path
 from typing import Any, get_args
 
 from pydantic import Field
-from sqlalchemy import cast, func, insert, select, update
+from sqlalchemy import ColumnElement, ScalarSelect, cast, func, insert, select, update
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from app.aiconfig.config import AiConfig, Rules, load_config
+from app.aiconfig.config import AiConfig, Rules, load_config, parse_config
 from app.aiconfig.templates import (
     EXTRA,
     LABELS,
@@ -27,9 +27,11 @@ from app.core.audit import write_audit
 from app.core.auth import CurrentUser
 from app.core.errors import AppError
 from app.db.models import EvalDataset, EvalRun, EvalRunItem, PromptSearchConfig, User
-from app.eval.base import EvalError
+from app.eval.base import EvalError, RunnerBase
 from app.eval.compare import pending_count
 from app.eval.dataset import load_dataset, load_draft_dataset
+from app.eval.launcher import Runners
+from app.llm.errors import ProviderError
 from app.retrieval.config import SearchParams
 
 MAX_STAGE_CHARS = 4_000
@@ -59,8 +61,9 @@ class ConfigNotEvaluatedError(AppError):
 
 
 class ConfigConsole:
-    def __init__(self, engine: AsyncEngine, evals_dir: Path, top_k: int) -> None:
+    def __init__(self, engine: AsyncEngine, runners: Runners, evals_dir: Path, top_k: int) -> None:
         self._engine = engine
+        self._runners = runners
         self._evals_dir = evals_dir
         self._top_k = top_k
 
@@ -74,7 +77,7 @@ class ConfigConsole:
                     .order_by(PromptSearchConfig.created_at.desc())
                 )
             ).all()
-            active = next(r for r in rows if r.is_active)
+            active = parse_config(next(r for r in rows if r.is_active))
             versions = [
                 {
                     "id": r.id,
@@ -89,13 +92,7 @@ class ConfigConsole:
                     # 운영한 적 있는 버전은 바로 되돌릴 수 있다.
                     "gates": []
                     if r.activated_at
-                    else [
-                        await _gate(conn, r.id, scenario, hashes[scenario])
-                        for scenario in needed_gates(
-                            (active.prompts_json, active.search_params_json),
-                            (r.prompts_json, r.search_params_json),
-                        )
-                    ],
+                    else await self._gates(conn, active, parse_config(r), hashes),
                 }
                 for r in rows
             ]
@@ -176,7 +173,12 @@ class ConfigConsole:
             if row.is_active:
                 raise EvalError("이미 운영 중인 버전입니다")
             if row.activated_at is None:
-                await _require_gates(conn, active, chosen, hashes)
+                for gate in await self._gates(conn, active, chosen, hashes):
+                    if not gate["met"]:
+                        name = "질의응답" if gate["dataset"] == GATES["A"] else "서면 초안"
+                        raise ConfigNotEvaluatedError(
+                            f"운영하려면 {name} 평가가 필요합니다. {gate['reason']}"
+                        )
             await conn.execute(
                 update(PromptSearchConfig)
                 .where(PromptSearchConfig.id == active.id)
@@ -191,6 +193,21 @@ class ConfigConsole:
                 conn, user, "AI_CONFIG_ACTIVATED", config_id,
                 tag=chosen.version_tag, previous=active.version_tag,
             )  # fmt: skip
+
+    async def _gates(
+        self, conn: AsyncConnection, active: AiConfig, chosen: AiConfig, hashes: Mapping[str, str]
+    ) -> list[dict[str, Any]]:
+        pairs = [(c.prompts, c.search.model_dump()) for c in (active, chosen)]
+        return [
+            await _gate(
+                conn,
+                self._runners["answers" if scenario == "A" else "drafts"],
+                chosen,
+                scenario,
+                hashes[scenario],
+            )
+            for scenario in needed_gates(pairs[0], pairs[1])
+        ]
 
     async def _hashes(self) -> dict[str, str]:
         """지금 평가셋 파일의 내용. 문항이 바뀐 뒤의 평가만 인정한다."""
@@ -242,57 +259,77 @@ def needed_gates(
 
 
 async def _gate(
-    conn: AsyncConnection, config_id: uuid.UUID, scenario: str, sha256: str
+    conn: AsyncConnection,
+    runner: RunnerBase[Any],
+    config: AiConfig,
+    scenario: str,
+    sha256: str,
 ) -> dict[str, Any]:
-    """이 버전으로 평가셋 전체를 끝낸 실행이 있는가. 없으면 무엇이 모자란지 알린다."""
+    """이 버전으로 평가셋 전체를 끝낸 가장 최근 실행이 조건을 채웠는가."""
     # 근거를 확인하지 못한 주장이 확인된 주장으로 나갔는지 다시 센다(초안은 지표에 있다).
-    exposed = (
-        select(func.count())
-        .where(
-            EvalRunItem.eval_run_id == EvalRun.id,
-            func.jsonb_path_exists(
-                EvalRunItem.answer_json,
-                cast("$.answer.claims[*] ? (@.citations.size() == 0)", JSONPATH),
-            ),
+    exposed = _count_items(
+        func.jsonb_path_exists(
+            EvalRunItem.answer_json,
+            cast("$.answer.claims[*] ? (@.citations.size() == 0)", JSONPATH),
         )
-        .scalar_subquery()
+    )
+    unanswered = _count_items(
+        EvalRunItem.error_tags.contains([ProviderError.code]), EvalRunItem.human_verdict.is_(None)
     )
     rows = await conn.execute(
-        select(EvalRun.metrics_json, EvalRun.item_ids, EvalDataset.items_json, exposed.label("n"))
+        select(
+            EvalRun.metrics_json,
+            EvalRun.config_json,
+            EvalRun.item_ids,
+            EvalDataset.items_json,
+            exposed.label("exposed"),
+            unanswered.label("unanswered"),
+        )
         .join(EvalDataset, EvalDataset.id == EvalRun.dataset_id)
         .where(
-            EvalRun.config_id == config_id,
+            EvalRun.config_id == config.id,
             EvalRun.llm_mode == "live",
+            EvalRun.cache_read_bypassed,
             EvalRun.status == "completed",
             EvalDataset.name == GATES[scenario],
             EvalDataset.items_sha256 == sha256,
         )
-        .order_by(EvalRun.created_at)
+        .order_by(EvalRun.created_at.desc())
     )
-    reason: str | None = "평가 전체를 끝낸 실행이 없습니다"
-    for r in rows:
-        if set(r.item_ids) != {i["id"] for i in r.items_json["items"]}:
-            continue
-        pending = pending_count(scenario, r.metrics_json)
-        if r.n or r.metrics_json.get("unverified_exposed"):
-            reason = "근거를 확인하지 못한 인용이 본문에 남았습니다"
-        elif pending:
-            reason = f"사람 판정이 {pending}건 남았습니다"
-        else:
-            reason = None
-            break
+    whole = [r for r in rows if set(r.item_ids) == {i["id"] for i in r.items_json["items"]}]
+    current = await runner.conditions(conn, config) if whole else None
+    # 지금과 다른 고정 문구·모델·자료로 잰 결과는 근거가 되지 않는다.
+    latest = next((r for r in whole if r.config_json == current), None)
+    if latest:
+        reason = _shortfall(scenario, latest)
+    elif whole:
+        reason = "평가한 뒤 고정 문구·모델·자료가 바뀌어 다시 평가해야 합니다"
+    else:
+        reason = "평가 전체를 끝낸 실행이 없습니다"
     return {"dataset": GATES[scenario], "met": reason is None, "reason": reason}
 
 
-async def _require_gates(
-    conn: AsyncConnection, active: AiConfig, chosen: AiConfig, hashes: Mapping[str, str]
-) -> None:
-    pairs = [(c.prompts, c.search.model_dump()) for c in (active, chosen)]
-    for scenario in needed_gates(pairs[0], pairs[1]):
-        gate = await _gate(conn, chosen.id, scenario, hashes[scenario])
-        if not gate["met"]:
-            name = "질의응답" if scenario == "A" else "서면 초안"
-            raise ConfigNotEvaluatedError(f"운영하려면 {name} 평가가 필요합니다. {gate['reason']}")
+def _count_items(*conditions: ColumnElement[bool]) -> ScalarSelect[int]:
+    return (
+        select(func.count())
+        .where(EvalRunItem.eval_run_id == EvalRun.id, *conditions)
+        .scalar_subquery()
+    )
+
+
+def _shortfall(scenario: str, run: Any) -> str | None:
+    metrics = run.metrics_json
+    if not metrics or not metrics["is_measurement"]:
+        return "가장 최근 평가에 측정값이 없습니다"
+    if run.exposed or metrics.get("unverified_exposed"):
+        return "근거를 확인하지 못한 인용이 본문에 남았습니다"
+    if scenario == "B" and (missing := metrics["drafted"]["total"] - metrics["drafted"]["passed"]):
+        return f"완성하지 못한 초안이 {missing}건 있습니다"
+    if run.unanswered:
+        return f"공급자 장애로 답을 받지 못한 문항이 {run.unanswered}건 있습니다"
+    if pending := pending_count(scenario, metrics):
+        return f"사람 판정이 {pending}건 남았습니다"
+    return None
 
 
 async def _lock(conn: AsyncConnection) -> AiConfig:

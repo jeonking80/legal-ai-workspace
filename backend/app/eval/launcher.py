@@ -11,6 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.aiconfig.config import AiConfig, load_config
@@ -24,6 +25,7 @@ from app.llm.circuit_breaker import BudgetCircuitBreaker
 
 logger = logging.getLogger(__name__)
 Kind = Literal["answers", "drafts"]
+Runners = Mapping[Kind, RunnerBase[Any]]
 
 
 class EvalLiveDisabledError(AppError):
@@ -46,13 +48,18 @@ class _Current:
     run_id: uuid.UUID
     lock: EvalLock
     task: asyncio.Task[None]
+    stopping: asyncio.Task[None] | None = None
+
+    @property
+    def ended(self) -> bool:
+        return self.task.done() and (self.stopping is None or self.stopping.done())
 
 
 class EvalLauncher:
     def __init__(
         self,
         engine: AsyncEngine,
-        runners: Mapping[Kind, RunnerBase[Any]],
+        runners: Runners,
         breaker: BudgetCircuitBreaker,
         evals_dir: Path,
         *,
@@ -111,7 +118,7 @@ class EvalLauncher:
     async def stop(self, run_id: uuid.UUID) -> None:
         """부르고 있던 호출은 정산한 뒤 멈춘다. 끝낸 문항은 남아 이어 할 수 있다."""
         current = self._current
-        if current is None or current.run_id != run_id or current.task.done():
+        if current is None or current.run_id != run_id or current.ended:
             raise EvalNotRunningError("이 서버에서 실행 중인 평가가 아닙니다")
         await self._cancel()
 
@@ -151,14 +158,27 @@ class EvalLauncher:
             await lock.release()
 
     async def _cancel(self) -> None:
+        """여러 곳에서 동시에 불러도 취소와 정리는 한 번만 한다."""
         current = self._current
         if current is None:
             return
+        if current.stopping is None:
+            current.stopping = asyncio.create_task(self._shut_down(current))
+        await asyncio.shield(current.stopping)
+
+    async def _shut_down(self, current: _Current) -> None:
         current.task.cancel()
         await asyncio.wait({current.task})
-        if not current.lock.released:  # 작업이 시작되기도 전에 취소됐다
-            await current.lock.release_run(current.run_id)
-            await recover(self._engine, self._breaker, current.lock)
+        if current.lock.released:
+            return
+        # 작업이 시작되기도 전에 취소됐다.
+        try:
+            if await current.lock.alive():
+                await current.lock.release_run(current.run_id)
+                await recover(self._engine, self._breaker, current.lock)
+        except SQLAlchemyError:
+            logger.exception("시작 전에 멈춘 평가를 정리하지 못했습니다 (run=%s)", current.run_id)
+        finally:
             await current.lock.release()
 
     # ── 도우미 ──────────────────────────────────────────────────────────────

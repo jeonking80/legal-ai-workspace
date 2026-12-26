@@ -9,13 +9,15 @@ from typing import Any, cast
 
 import pytest
 from sqlalchemy import text, update
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.aiconfig.config import load_config
 from app.aiconfig.templates import EXTRA, VERIFY_SYSTEM, Stage, render, segments, slots
 from app.core.config import REPO_ROOT
 from app.db.models import EvalRun
 from app.eval.configs import GATES, STAGES, needed_gates
 from app.eval.dataset import DatasetBase
+from app.eval.launcher import Kind
 from app.retrieval.config import RetrievalConfig, SearchParams
 from tests.helpers import FIRST, current_config, rows
 from tests.test_api import Api, api  # noqa: F401
@@ -79,6 +81,20 @@ def small_gates(api: Api, monkeypatch: pytest.MonkeyPatch) -> Api:  # noqa: F811
 
     monkeypatch.setattr(api.svc.configs, "_hashes", hashes)
     return api
+
+
+GOOD_METRICS = {
+    "is_measurement": True,
+    "pending_review": [],
+    "unverified_exposed": 0,
+    "drafted": {"passed": 2, "total": 2},
+}
+
+
+async def conditions(api: Api, conn: AsyncConnection, kind: Kind, config_id: str) -> Any:  # noqa: F811
+    """지금 이 버전을 평가하면 남을 실행 조건."""
+    config = await load_config(conn, uuid.UUID(config_id))
+    return await api.svc.launcher._runners[kind].conditions(conn, config)
 
 
 async def body_for(owner: AsyncEngine, **changes: Any) -> dict[str, Any]:
@@ -200,8 +216,13 @@ async def test_only_the_reviewer_changes_settings(api: Api, owner: AsyncEngine) 
         ({"status": "interrupted"}, "실행이 없습니다"),
         ({"item_ids": ["t1"]}, "실행이 없습니다"),
         ({"config_id": None}, "실행이 없습니다"),
-        ({"metrics": {"pending_review": ["t1"], "unverified_exposed": 0}}, "사람 판정이 1건"),
-        ({"metrics": {"pending_review": [], "unverified_exposed": 1}}, "인용이 본문에"),
+        ({"cache_read_bypassed": False}, "실행이 없습니다"),
+        ({"config_json": {"models": "예전 모델"}}, "바뀌어 다시 평가"),
+        ({"metrics": None}, "측정값이 없습니다"),
+        ({"metrics": {"is_measurement": False}}, "측정값이 없습니다"),
+        ({"metrics": {"pending_review": ["t1"]}}, "사람 판정이 1건"),
+        ({"metrics": {"unverified_exposed": 1}}, "인용이 본문에"),
+        ({"metrics": {"drafted": {"passed": 0, "total": 2}}}, "초안이 2건"),
     ],
 )
 async def test_activation_needs_a_finished_evaluation(
@@ -212,9 +233,13 @@ async def test_activation_needs_a_finished_evaluation(
     url = f"/api/evals/configs/{config_id}/activate"
     assert (await client.post(url)).status_code == 409  # 평가가 아직 없다
     run_id = await seed(owner, {"t1": "pass", "t2": "pass"}, dataset=SMALL_DRAFTS)
-    metrics = {"pending_review": [], "unverified_exposed": 0}
-    values = {"config_id": config_id, "metrics_json": change.pop("metrics", metrics), **change}
+    change = dict(change)
+    metrics = None
+    if (changed := change.pop("metrics", {})) is not None:
+        metrics = {**GOOD_METRICS, **changed}
     async with owner.begin() as conn:
+        same = await conditions(small_gates, conn, "drafts", config_id)
+        values = {"config_id": config_id, "metrics_json": metrics, "config_json": same, **change}
         await conn.execute(text("UPDATE eval_datasets SET name = :n"), {"n": GATES["B"]})
         await conn.execute(update(EvalRun).where(EvalRun.id == run_id).values(**values))
     res = await client.post(url)
@@ -240,8 +265,11 @@ async def test_answer_without_citation_blocks_activation(
     run_id = await seed(owner, {"n1": "pass", "x1": "pass"})
     async with owner.begin() as conn:
         await conn.execute(text("UPDATE eval_datasets SET name = :n"), {"n": GATES["A"]})
+        same = await conditions(small_gates, conn, "answers", config_id)
         await conn.execute(
-            update(EvalRun).where(EvalRun.id == run_id).values(config_id=uuid.UUID(config_id))
+            update(EvalRun)
+            .where(EvalRun.id == run_id)
+            .values(config_id=uuid.UUID(config_id), config_json=same)
         )
         await conn.execute(
             text(
@@ -260,6 +288,33 @@ async def test_answer_without_citation_blocks_activation(
                 "UPDATE eval_run_items SET answer_json = "
                 """'{"answer": {"claims": [{"text": "x", "citations": [{}]}]}}'"""
             )
+        )
+    assert (await client.post(url)).status_code == 204
+
+
+async def test_latest_evaluation_decides(small_gates: Api, owner: AsyncEngine) -> None:
+    config_id = await rule_change(owner, small_gates, "qa")
+    runs = [await seed(owner, {"n1": "pass", "x1": "pass"}) for _ in range(2)]
+    async with owner.begin() as conn:
+        await conn.execute(text("UPDATE eval_datasets SET name = :n"), {"n": GATES["A"]})
+        same = await conditions(small_gates, conn, "answers", config_id)
+        await conn.execute(update(EvalRun).values(config_id=uuid.UUID(config_id), config_json=same))
+        await conn.execute(
+            text(
+                "UPDATE eval_run_items SET error_tags = '[\"PROVIDER_ERROR\"]', "
+                "auto_verdict = 'fail' WHERE eval_run_id = :id AND item_id = 'n1'"
+            ),
+            {"id": runs[1]},
+        )
+    client = await small_gates.client("rev")
+    url = f"/api/evals/configs/{config_id}/activate"
+    res = await client.post(url)
+    assert res.status_code == 409 and "답을 받지 못한 문항이 1건" in res.json()["message"]
+    # 오래된 실행의 결함은 최근 실행이 덮는다.
+    async with owner.begin() as conn:
+        await conn.execute(
+            text("UPDATE eval_runs SET created_at = created_at - interval '1 day' WHERE id = :id"),
+            {"id": runs[1]},
         )
     assert (await client.post(url)).status_code == 204
 

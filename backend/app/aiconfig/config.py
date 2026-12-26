@@ -33,7 +33,7 @@ class AiConfig(BaseModel):
         return render(stage, self.prompts[stage])
 
 
-def _parse(row: Any) -> AiConfig:
+def parse_config(row: Any) -> AiConfig:
     if row is None:
         raise ConfigNotFoundError("설정 버전을 찾을 수 없습니다")
     return AiConfig(
@@ -46,7 +46,7 @@ def _parse(row: Any) -> AiConfig:
 
 async def active_config(conn: AsyncConnection) -> AiConfig:
     query = select(PromptSearchConfig).where(PromptSearchConfig.is_active)
-    return _parse((await conn.execute(query)).one_or_none())
+    return parse_config((await conn.execute(query)).one_or_none())
 
 
 async def load_config(conn: AsyncConnection, config_id: uuid.UUID | None) -> AiConfig:
@@ -56,9 +56,9 @@ async def load_config(conn: AsyncConnection, config_id: uuid.UUID | None) -> AiC
         query = query.order_by(PromptSearchConfig.created_at).limit(1)
     else:
         query = query.where(PromptSearchConfig.id == config_id)
-    return _parse((await conn.execute(query)).one_or_none())
+    return parse_config((await conn.execute(query)).one_or_none())
 
 
 async def config_by_tag(conn: AsyncConnection, version_tag: str) -> AiConfig:
     query = select(PromptSearchConfig).where(PromptSearchConfig.version_tag == version_tag)
-    return _parse((await conn.execute(query)).one_or_none())
+    return parse_config((await conn.execute(query)).one_or_none())

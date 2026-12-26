@@ -251,7 +251,73 @@ async def test_lost_lock_stops_without_touching_the_run(
     assert pid and (await run_of(screen, run_id))["status"] == "running"
     await screen.svc.launcher.recover()
     run = await run_of(screen, run_id)
-    assert (run["status"], run["done"]) == ("interrupted", 1)
+    # 잠금 없이 받은 답은 저장하지 않는다. 이어 할 때 그 문항부터 다시 묻는다.
+    assert (run["status"], run["done"]) == ("interrupted", 0)
+
+
+async def test_lost_lock_stops_a_draft_between_steps(
+    screen: Api, owner: AsyncEngine, console: AsyncEngine
+) -> None:
+    script = Script(screen)
+    gate = hold(screen)
+    run_id = await launch(screen, owner, DRAFTS)
+    await gate.entered.wait()
+    current = screen.svc.launcher._current
+    assert current
+    async with console.connect() as conn:
+        await conn.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": current.lock._pid})
+    gate.release.set()
+    await done(screen)
+    assert script.calls == 1  # 이미 나간 호출뿐이고 다음 단계는 부르지 않는다
+    assert await rows(owner, "SELECT id FROM eval_run_items") == []
+    assert len(await rows(owner, "SELECT id FROM draft_runs")) == 1  # 이어 할 초안은 남는다
+    assert (await run_of(screen, run_id))["status"] == "running"
+
+
+async def test_repeated_stops_still_clean_up(
+    screen: Api, owner: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """중지가 겹치고 정리 도중에 또 취소돼도 상태를 남기고 잠금을 푼다."""
+    gate = hold(screen)
+    run_id = await launch(screen, owner)
+    await gate.entered.wait()
+    current = screen.svc.launcher._current
+    assert current
+    finishing = asyncio.Event()
+    alive = current.lock.alive
+
+    async def slow() -> bool:
+        finishing.set()
+        await asyncio.sleep(0.2)
+        return await alive()
+
+    monkeypatch.setattr(current.lock, "alive", slow)
+    stops = [asyncio.create_task(screen.svc.launcher.stop(run_id)) for _ in range(2)]
+    closing = asyncio.create_task(screen.svc.launcher.close())
+    await asyncio.sleep(0)
+    gate.release.set()
+    await finishing.wait()
+    current.task.cancel()
+    await asyncio.sleep(0.05)
+    current.task.cancel()
+    await asyncio.gather(*stops, closing)
+    assert (await run_of(screen, run_id))["status"] == "interrupted"
+    async with EvalLock.hold(owner):
+        pass
+
+
+async def test_cancelled_release_closes_the_connection(owner: AsyncEngine) -> None:
+    lock = await EvalLock.acquire(owner)
+    releasing = asyncio.create_task(lock.release())
+    await asyncio.sleep(0)
+    releasing.cancel()
+    await asyncio.sleep(0)
+    releasing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await releasing
+    assert lock._conn.closed
+    async with EvalLock.hold(owner):
+        pass
 
 
 async def test_budget_stop_is_shown(screen: Api, owner: AsyncEngine) -> None:

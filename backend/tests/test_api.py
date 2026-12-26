@@ -27,7 +27,7 @@ from app.core.config import REPO_ROOT, Settings
 from app.eval.configs import ConfigConsole
 from app.eval.console import EvalConsole
 from app.eval.drafts import DraftEvalRunner
-from app.eval.launcher import EvalLauncher
+from app.eval.launcher import EvalLauncher, Runners
 from app.eval.runner import EvalRunner
 from app.ingestion.documents import DocumentService
 from app.llm.types import LLMRequest, ProviderResponse
@@ -197,6 +197,17 @@ async def api(
     retriever = HybridRetriever(config, embedder, TOKENIZER)
     llm = gateway(runtime, provider)
     eval_llm = gateway(console, provider)
+    runners: Runners = {
+        "answers": EvalRunner(console, QaService(console, retriever, eval_llm), CLAUDE, "live"),
+        "drafts": DraftEvalRunner(
+            console,
+            retriever,
+            indexer,
+            eval_llm,
+            {"main": CLAUDE, "light": CLAUDE},
+            "live",
+        ),
+    }
     app = create_app()
     svc = Services(
         settings=Settings(),
@@ -207,22 +218,10 @@ async def api(
         qa=QaService(runtime, retriever, llm),
         workflow=DraftWorkflowEngine(runtime, retriever, llm),
         evals=EvalConsole(console, runtime, REPO_ROOT / "evals"),
-        configs=ConfigConsole(console, REPO_ROOT / "evals", config.top_k),
+        configs=ConfigConsole(console, runners, REPO_ROOT / "evals", config.top_k),
         launcher=EvalLauncher(
             console,
-            {
-                "answers": EvalRunner(
-                    console, QaService(console, retriever, eval_llm), CLAUDE, "live"
-                ),
-                "drafts": DraftEvalRunner(
-                    console,
-                    retriever,
-                    indexer,
-                    eval_llm,
-                    {"main": CLAUDE, "light": CLAUDE},
-                    "live",
-                ),
-            },
+            runners,
             breaker(console),
             REPO_ROOT / "evals",
             live=True,

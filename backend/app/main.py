@@ -27,7 +27,7 @@ from app.core.errors import AppError
 from app.eval.build import answer_runner, draft_runner
 from app.eval.configs import ConfigConsole
 from app.eval.console import EvalConsole
-from app.eval.launcher import EvalLauncher
+from app.eval.launcher import EvalLauncher, Runners
 from app.ingestion.documents import DocumentService
 from app.llm.circuit_breaker import BudgetCircuitBreaker
 from app.llm.errors import BudgetError, LLMGatewayError
@@ -92,12 +92,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     gateway = build_gateway(settings, engine)
     # 평가는 권한이 따로인 계정으로 돌린다. 예산 원장은 같은 표를 쓴다.
     eval_gateway = build_gateway(settings, console)
+    runners: Runners = {
+        "answers": answer_runner(console, settings, retriever, eval_gateway),
+        "drafts": draft_runner(console, settings, retriever, indexer, eval_gateway),
+    }
     launcher = EvalLauncher(
         console,
-        {
-            "answers": answer_runner(console, settings, retriever, eval_gateway),
-            "drafts": draft_runner(console, settings, retriever, indexer, eval_gateway),
-        },
+        runners,
         BudgetCircuitBreaker(console, tz=settings.tz, ttl_seconds=settings.reservation_ttl_seconds),
         settings.evals_dir,
         live=settings.llm_mode == "live" and settings.allow_live_llm,
@@ -117,7 +118,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         qa=QaService(engine, retriever, gateway),
         workflow=DraftWorkflowEngine(engine, retriever, gateway),
         evals=EvalConsole(console, engine, settings.evals_dir),
-        configs=ConfigConsole(console, settings.evals_dir, config.top_k),
+        configs=ConfigConsole(console, runners, settings.evals_dir, config.top_k),
         launcher=launcher,
         pii=lazy_pii(settings),
     )

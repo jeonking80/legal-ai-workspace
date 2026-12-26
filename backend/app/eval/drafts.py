@@ -212,7 +212,7 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
             if missing:
                 raise EvalError(f"{item.id} 의 첨부 문서에 없는 인용: {', '.join(sorted(missing))}")
 
-    async def _config(self, conn: AsyncConnection, config: AiConfig) -> dict[str, Any]:
+    async def conditions(self, conn: AsyncConnection, config: AiConfig) -> dict[str, Any]:
         calls = (FACTS_CALL, ISSUES_CALL, DRAFT_CALL, VERIFY_CALL)
         systems = "\n".join(c.system(config) for c in calls)
         return {
@@ -255,9 +255,10 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
                 await lock.check()
                 await self._prepare(draft_id, item, user, config)
                 try:
-                    stopped = await self._write(workflow, user, draft_id)
+                    stopped = await self._write(workflow, user, draft_id, lock)
                 except (LLMGatewayError, DraftMockModeError) as err:
                     # 실호출 차단·상한 미확정 등은 다음 문항도 똑같이 실패한다.
+                    await lock.check()
                     await self._discard_unstarted(draft_id)
                     return "failed", {**at, "total": total, "code": err.code, "reason": str(err)}
                 if stopped and "report" in stopped:
@@ -275,6 +276,7 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
                         "code": ProviderError.code,
                         "reason": "공급자 호출에 실패했습니다",
                     }
+                await lock.check()
                 tags = await self._collect(run_id, item, repeat_idx, draft_id, spans, stopped)
                 done.add((item.id, repeat_idx))
                 self._progress(f"[{len(done)}/{total}] {item.id} {tags}")
@@ -312,11 +314,12 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
             )
 
     async def _write(
-        self, workflow: DraftWorkflowEngine, user: CurrentUser, draft_id: uuid.UUID
+        self, workflow: DraftWorkflowEngine, user: CurrentUser, draft_id: uuid.UUID, lock: EvalLock
     ) -> dict[str, Any] | None:
         async with self._engine.connect() as conn:
             status = (await load_draft(conn, draft_id)).status
         while status in RUN_STEPS or status in STOPPED:
+            await lock.check()  # 한 초안에 단계가 여럿이라 유료 호출 전마다 확인한다
             result = await workflow.run(user, draft_id)
             if result["stopped"]:
                 stopped: dict[str, Any] = result["stopped"]
