@@ -347,28 +347,43 @@ class DraftWorkflowEngine:
         if not confident:
             raise DraftStepError("LOW_RETRIEVAL_CONFIDENCE", "관련 자료를 찾지 못했습니다")
         attached, omitted = await self._attached(run, scores)
+        names = [f"문서{n}" for n, d in enumerate(documents, 1) if d in omitted.values()]
         ranked = [
             c for c in sorted(scores, key=lambda c: (-scores[c], str(c))) if c not in attached
         ]
         top = [c for c in ranked if c not in precedents and c not in omitted][:MAX_SOURCES]
         top += [c for c in ranked if c in precedents][:MAX_PRECEDENTS]
         return _Outcome(
-            {"chunk_ids": [str(c) for c in (*attached, *top)], "omitted": len(omitted)},
+            {
+                "chunk_ids": [str(c) for c in (*attached, *top)],
+                "omitted": len(omitted),
+                "omitted_documents": names,
+            },
             input={"queries": queries},
         )
 
     async def _attached(
         self, run: _Run, scores: Mapping[uuid.UUID, float]
-    ) -> tuple[list[uuid.UUID], set[uuid.UUID]]:
-        """첨부 문서의 청크를 문서 순서대로. 너무 길면 검색 점수가 높은 것부터 담는다."""
+    ) -> tuple[list[uuid.UUID], dict[uuid.UUID, uuid.UUID]]:
+        """첨부 문서의 청크를 문서 순서대로. 너무 길면 검색 점수가 높은 것부터 담는다.
+
+        함께 돌려주는 것은 담지 못한 청크와 그 문서다.
+        """
         order = {uuid.UUID(d): n for n, d in enumerate(run.row.attached_doc_ids)}
         async with self._engine.connect() as conn:
-            rows = await conn.execute(
-                select(
-                    DocumentChunk.id, DocumentChunk.document_id, DocumentChunk.chunk_index
-                ).where(DocumentChunk.document_id.in_(order))
+            found = await conn.execute(
+                select(DocumentChunk.id, DocumentChunk.document_id, DocumentChunk.chunk_index)
+                .join(Document, Document.id == DocumentChunk.document_id)
+                .where(
+                    Document.id.in_(order),
+                    Document.superseded_at.is_(None),
+                    Document.uploaded_by == run.row.author_id,
+                )
             )
-            ids = [r.id for r in sorted(rows, key=lambda r: (order[r.document_id], r.chunk_index))]
+            rows = sorted(found, key=lambda r: (order[r.document_id], r.chunk_index))
+            if {r.document_id for r in rows} != set(order):
+                raise DraftStepError("SOURCES_CHANGED", "첨부 문서가 바뀌었거나 쓸 수 없습니다")
+            ids = [r.id for r in rows]
             chunks = _aliased(await self._retriever.load(conn, ids), run)
         kept: set[uuid.UUID] = set()
         left = MAX_ATTACHED_BYTES
@@ -377,7 +392,9 @@ class DraftWorkflowEngine:
             if size <= left:
                 kept.add(chunk.chunk_id)
                 left -= size
-        return [i for i in ids if i in kept], set(ids) - kept
+        return [i for i in ids if i in kept], {
+            r.id: r.document_id for r in rows if r.id not in kept
+        }
 
     async def _list_issues(self, run: _Run) -> _Outcome:
         facts = StructuredFacts.model_validate(run.results[_S.FACT_STRUCTURING])
@@ -397,9 +414,12 @@ class DraftWorkflowEngine:
         facts = StructuredFacts.model_validate(run.results[_S.FACT_STRUCTURING])
         checklist = IssueChecklist.model_validate(run.results[_S.ISSUE_CHECKLIST])
         missing = list(checklist.missing_facts)  # 첨부 문서까지 보고 정리한 목록
-        if omitted := run.results[_S.RETRIEVAL].get("omitted"):
+        found = run.results[_S.RETRIEVAL]
+        if omitted := found.get("omitted"):
+            names = ", ".join(found.get("omitted_documents", []))
             missing.append(
-                f"첨부 문서가 길어 {omitted}개 구절은 초안에 반영하지 못했습니다. 직접 확인하세요."
+                f"첨부 문서가 길어 {omitted}개 구절은 초안에 반영하지 못했습니다"
+                f"{f'({names})' if names else ''}. 직접 확인하세요."
             )
         chunks = await self._chunks(run)
         previous = run.row.final_draft_json if run.revising else None

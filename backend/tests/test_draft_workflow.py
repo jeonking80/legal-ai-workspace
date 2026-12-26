@@ -184,7 +184,7 @@ async def test_private_document_tokens_become_case_aliases(api: Api) -> None:
 
 
 async def test_attached_documents_are_read_whatever_their_search_rank(
-    api: Api, monkeypatch: pytest.MonkeyPatch
+    api: Api, owner: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script, kim = Script(api), await api.client("kim")
     script.issues = lambda p: {**ISSUES, "missing_facts": []}
@@ -208,7 +208,16 @@ async def test_attached_documents_are_read_whatever_their_search_rank(
     await finish(kim, draft_id)
     assert not all(c in script.prompts[STEPS[3]][1] for c in clauses)
     (notice,) = (await detail(kim, draft_id))["final_draft_json"]["missing_facts"]
-    assert "첨부 문서가 길어" in notice
+    assert "첨부 문서가 길어" in notice and "(문서1)" in notice
+
+    # 첨부 문서를 쓸 수 없게 되면 빼고 쓰지 않고 멈춘다.
+    draft_id = await make_draft(kim, document)
+    await step(kim, draft_id)
+    async with owner.begin() as conn:
+        await conn.execute(
+            text("UPDATE documents SET superseded_at = now() WHERE id = :d"), {"d": document}
+        )
+    assert (await step(kim, draft_id))["stopped"] == {"error": "SOURCES_CHANGED"}
 
 
 async def test_precedent_is_added_without_displacing_statutes(
