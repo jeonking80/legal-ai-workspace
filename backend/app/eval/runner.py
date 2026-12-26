@@ -4,27 +4,28 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.citations.verifier import VerifiedAnswer
 from app.core.audit import write_audit
-from app.core.errors import AppError
-from app.db.models import (
-    CitationUnitRow,
-    Document,
-    EvalDataset,
-    EvalRun,
-    EvalRunItem,
-    TokenUsageLedger,
+from app.db.models import EvalRun, EvalRunItem
+from app.eval.base import (
+    OPERATOR,
+    EvalError,
+    RunnerBase,
+    corpus_hashes,
+    dataset_json,
+    expected_spans,
+    load_run,
+    spent,
 )
-from app.eval.dataset import SCENARIOS, Dataset, Item, NormalItem
+from app.eval.dataset import Dataset, Item, NormalItem
 from app.eval.grader import Grade, Span, abstain_stage, grade
 from app.eval.metrics import ItemResult, report
 from app.llm.catalog import ModelSpec, upper_bound_input_tokens
@@ -40,12 +41,6 @@ from app.qa.service import (
 from app.retrieval.search import RetrievalResult
 
 MAX_CONSECUTIVE_PROVIDER_ERRORS = 3
-OPERATOR = "local_operator"
-
-
-class EvalError(AppError):
-    code = "EVAL_ERROR"
-    http_status = 400
 
 
 @dataclass
@@ -65,7 +60,7 @@ class Estimate:
     unreachable: list[str] = field(default_factory=list)
 
 
-class EvalRunner:
+class EvalRunner(RunnerBase[Item]):
     def __init__(
         self,
         engine: AsyncEngine,
@@ -74,95 +69,13 @@ class EvalRunner:
         llm_mode: Literal["mock", "replay", "live"],
         progress: Callable[[str], None] = lambda _: None,
     ) -> None:
-        self._engine = engine
+        super().__init__(engine, spec, llm_mode, progress)
         self._qa = qa
-        self._spec = spec
-        self._mode = llm_mode
-        self._progress = progress
 
-    # ── 실행 ────────────────────────────────────────────────────────────────
-
-    async def start(
-        self,
-        name: str,
-        dataset: Dataset,
-        *,
-        repeat: int = 1,
-        item_ids: list[str] | None = None,
-        calibration_demo: bool = False,
-    ) -> uuid.UUID:
-        """실행 기록을 만들고 끝까지(또는 중단될 때까지) 돌린다."""
-        if repeat < 1:
-            raise EvalError("반복 횟수는 1 이상이어야 합니다")
-        if calibration_demo:
-            purpose = Purpose.CALIBRATION_DEMO
-        else:
-            purpose = Purpose.EVAL_REPEAT if repeat > 1 else Purpose.EVAL_SINGLE
-        items = dataset.select(item_ids) if item_ids else dataset.items
-        run_id = uuid.uuid4()
+    async def _loop(self, run_id: uuid.UUID, resuming: bool) -> tuple[str, dict[str, Any] | None]:
         async with self._engine.begin() as conn:
-            await self._expected_spans(conn, items)  # 정답 인용이 색인에 없으면 시작하지 않는다
-            dataset_id = await self._save_dataset(conn, name, dataset)
-            await conn.execute(
-                insert(EvalRun).values(
-                    id=run_id,
-                    dataset_id=dataset_id,
-                    item_ids=[i.id for i in items],
-                    config_json=await self._config(conn),
-                    purpose=purpose.value,
-                    llm_mode=self._mode,
-                    provider=self._spec.provider,
-                    model=self._spec.model,
-                    repeat_count=repeat,
-                    cache_read_bypassed=True,
-                    status="running",
-                )
-            )
-        await self._execute(run_id)
-        return run_id
-
-    async def resume(self, run_id: uuid.UUID) -> None:
-        """중단된 실행을 남은 문항부터 잇는다. 설정이 바뀌었으면 결과를 섞지 않는다."""
-        async with self._engine.connect() as conn:
-            run = await _load_run(conn, run_id)
-            config = await self._config(conn)
-        if run.status == "completed":
-            raise EvalError("이미 끝난 실행입니다")
-        if (run.config_json, run.llm_mode) != (config, self._mode):
-            raise EvalError("모델·프롬프트·검색 설정 또는 자료가 바뀌어 이어서 실행할 수 없습니다")
-        await self._execute(run_id, retry_provider_errors=True)
-
-    async def _execute(self, run_id: uuid.UUID, *, retry_provider_errors: bool = False) -> None:
-        async with self._exclusive(run_id):
-            # 잠금을 기다리지 않으므로 앞 검사 뒤에 다른 실행이 끝냈을 수 있다.
-            async with self._engine.connect() as conn:
-                if (await _load_run(conn, run_id)).status == "completed":
-                    raise EvalError("이미 끝난 실행입니다")
-            status, stopped = "interrupted", None
-            try:
-                status, stopped = await self._loop(run_id, retry_provider_errors)
-            finally:
-                await self._finish(run_id, status, stopped)
-
-    @asynccontextmanager
-    async def _exclusive(self, run_id: uuid.UUID) -> AsyncIterator[None]:
-        """같은 실행을 두 곳에서 돌려 비용이 두 번 드는 것을 막는다. 연결이 끊기면 저절로 풀린다."""
-        key = func.hashtextextended(str(run_id), 0)
-        async with self._engine.connect() as conn:
-            await conn.execution_options(isolation_level="AUTOCOMMIT")
-            if not await conn.scalar(select(func.pg_try_advisory_lock(key))):
-                raise EvalError("이 평가는 다른 곳에서 실행 중입니다")
-            try:
-                yield
-            finally:
-                await conn.execute(select(func.pg_advisory_unlock(key)))
-
-    async def _loop(
-        self, run_id: uuid.UUID, retry_provider_errors: bool
-    ) -> tuple[str, dict[str, Any] | None]:
-        async with self._engine.begin() as conn:
-            run = await _load_run(conn, run_id)
-            if retry_provider_errors:
+            run = await load_run(conn, run_id)
+            if resuming:
                 # 장애로 답을 받지 못한 문항은 복구 뒤 다시 묻는다. 쓴 토큰은 원장에 남아 있다.
                 await conn.execute(
                     delete(EvalRunItem).where(
@@ -171,9 +84,9 @@ class EvalRunner:
                         EvalRunItem.human_verdict.is_(None),
                     )
                 )
-            dataset = Dataset.model_validate(await _dataset_json(conn, run.dataset_id))
+            dataset = Dataset.model_validate(await dataset_json(conn, run.dataset_id))
             items = dataset.select(run.item_ids)
-            spans = await self._expected_spans(conn, items)
+            spans = await expected_spans(conn, _expected_ids(items))
             done = {
                 (r.item_id, r.repeat_idx)
                 for r in await conn.execute(
@@ -247,7 +160,7 @@ class EvalRunner:
     async def estimate(self, items: Sequence[Item]) -> Estimate:
         result = Estimate(questions=len(items))
         async with self._engine.connect() as conn:
-            spans = await self._expected_spans(conn, items)
+            spans = await expected_spans(conn, _expected_ids(items))
         for item in items:
             found = await self._search(item.question)
             if not self._qa.retriever.is_confident(found):
@@ -274,12 +187,6 @@ class EvalRunner:
     # ── DB ──────────────────────────────────────────────────────────────────
 
     async def _config(self, conn: AsyncConnection) -> dict[str, Any]:
-        """같은 조건인지 비교할 수 있게 결과를 바꿀 수 있는 값을 모두 남긴다."""
-        corpus = await conn.execute(
-            select(Document.doc_key, Document.file_sha256)
-            .where(Document.is_public_corpus, Document.superseded_at.is_(None))
-            .order_by(Document.doc_key)
-        )
         return {
             "config_version": self._qa.config_version,
             "retrieval": self._qa.retriever.config.model_dump(mode="json"),
@@ -287,64 +194,14 @@ class EvalRunner:
             "provider": self._spec.provider,
             "model": self._spec.model,
             "effort": self._spec.effort,
-            "corpus": {r.doc_key: r.file_sha256 for r in corpus},
+            "corpus": await corpus_hashes(conn),
         }
 
-    @staticmethod
-    async def _save_dataset(conn: AsyncConnection, name: str, dataset: Dataset) -> uuid.UUID:
-        sha256 = dataset.sha256
-        found: uuid.UUID | None = await conn.scalar(
-            select(EvalDataset.id).where(
-                EvalDataset.name == name, EvalDataset.items_sha256 == sha256
-            )
-        )
-        if found:
-            return found
-        dataset_id = uuid.uuid4()
-        await conn.execute(
-            insert(EvalDataset).values(
-                id=dataset_id,
-                name=name,
-                scenario=SCENARIOS[name],
-                version=dataset.version,
-                items_sha256=sha256,
-                items_json=dataset.model_dump(mode="json"),
-            )
-        )
-        await write_audit(
-            conn,
-            "EVAL_DATASET_UPDATED",
-            actor_role=OPERATOR,
-            target_type="eval_dataset",
-            target_id=str(dataset_id),
-            detail={"name": name, "version": dataset.version, "sha256": sha256},
-        )
-        return dataset_id
+    async def _check(self, conn: AsyncConnection, items: list[Item]) -> None:
+        await expected_spans(conn, _expected_ids(items))
 
-    @staticmethod
-    async def _expected_spans(conn: AsyncConnection, items: Sequence[Item]) -> dict[str, Span]:
-        ids = {
-            i
-            for item in items
-            if isinstance(item, NormalItem)
-            for g in item.citation_groups
-            for i in g
-        }
-        rows = await conn.execute(
-            select(CitationUnitRow)
-            .join(Document, Document.id == CitationUnitRow.document_id)
-            .where(
-                CitationUnitRow.canonical_citation_id.in_(ids),
-                Document.is_public_corpus,
-                Document.superseded_at.is_(None),
-            )
-        )
-        spans = {
-            r.canonical_citation_id: Span(r.document_id, r.char_start, r.char_end) for r in rows
-        }
-        if missing := sorted(ids - spans.keys()):
-            raise EvalError(f"색인한 자료에 없는 정답 인용: {', '.join(missing)}")
-        return spans
+    async def _refresh(self, conn: AsyncConnection, run_id: uuid.UUID) -> None:
+        await _refresh_metrics(conn, run_id)
 
     async def _save_item(
         self,
@@ -376,15 +233,6 @@ class EvalRunner:
                     error_tags=result.tags,
                 )
             )
-
-    async def _finish(self, run_id: uuid.UUID, status: str, stopped: dict[str, Any] | None) -> None:
-        async with self._engine.begin() as conn:
-            await conn.execute(
-                update(EvalRun)
-                .where(EvalRun.id == run_id)
-                .values(status=status, stop_report=stopped, finished_at=func.now())
-            )
-            await _refresh_metrics(conn, run_id)
 
 
 # ── 사람 판정과 보고 ─────────────────────────────────────────────────────────
@@ -435,8 +283,8 @@ async def review(
 
 async def load_report(engine: AsyncEngine, run_id: uuid.UUID) -> dict[str, Any]:
     async with engine.connect() as conn:
-        run = await _load_run(conn, run_id)
-        dataset = Dataset.model_validate(await _dataset_json(conn, run.dataset_id))
+        run = await load_run(conn, run_id)
+        dataset = Dataset.model_validate(await dataset_json(conn, run.dataset_id))
         rows = await conn.execute(
             select(EvalRunItem)
             .where(EvalRunItem.eval_run_id == run_id)
@@ -468,20 +316,14 @@ async def load_report(engine: AsyncEngine, run_id: uuid.UUID) -> dict[str, Any]:
         }
 
 
-async def _load_run(conn: AsyncConnection, run_id: uuid.UUID) -> Any:
-    run = (await conn.execute(select(EvalRun).where(EvalRun.id == run_id))).one_or_none()
-    if run is None:
-        raise EvalError("평가 실행 기록을 찾을 수 없습니다")
-    return run
-
-
-async def _dataset_json(conn: AsyncConnection, dataset_id: uuid.UUID) -> Any:
-    return await conn.scalar(select(EvalDataset.items_json).where(EvalDataset.id == dataset_id))
+def _expected_ids(items: Sequence[Item]) -> set[str]:
+    normal = [i for i in items if isinstance(i, NormalItem)]
+    return {i for item in normal for group in item.citation_groups for i in group}
 
 
 async def _refresh_metrics(conn: AsyncConnection, run_id: uuid.UUID) -> None:
-    run = await _load_run(conn, run_id)
-    dataset = Dataset.model_validate(await _dataset_json(conn, run.dataset_id))
+    run = await load_run(conn, run_id)
+    dataset = Dataset.model_validate(await dataset_json(conn, run.dataset_id))
     items = {i.id: i for i in dataset.items}
     results = []
     for r in await conn.execute(select(EvalRunItem).where(EvalRunItem.eval_run_id == run_id)):
@@ -503,19 +345,8 @@ async def _refresh_metrics(conn: AsyncConnection, run_id: uuid.UUID) -> None:
                 mock=r.answer_json["answered_by"] == "mock",
             )
         )
-    # 시간 초과 추정치까지 든 원장이 실제 소비량의 기준이다.
-    spent = (
-        await conn.execute(
-            select(
-                func.coalesce(
-                    func.sum(TokenUsageLedger.input_tokens + TokenUsageLedger.output_tokens), 0
-                ),
-                func.coalesce(func.sum(TokenUsageLedger.estimated_cost_usd), 0),
-            ).where(TokenUsageLedger.task_id == str(run_id))
-        )
-    ).one()
     metrics = report(results, len(run.item_ids))
-    metrics["spent"] = {"tokens": int(spent[0]), "estimated_cost_usd": str(spent[1])}
+    metrics["spent"] = await spent(conn, [str(run_id)])
     await conn.execute(update(EvalRun).where(EvalRun.id == run_id).values(metrics_json=metrics))
 
 

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import uuid
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ from sqlalchemy import and_, insert, or_, select, update
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.agents.content import DraftContent
 from app.agents.entity_binding import FACTS, FACTS_LABEL, BindingSource, bind, check_reserved
 from app.agents.states import DraftStatus, InvalidDraftStateError, check_move
 from app.core.audit import write_audit
@@ -263,8 +265,17 @@ class DraftService:
             await update_draft(
                 conn, draft_id, status=DraftStatus.APPROVED, approved_at=datetime.now(UTC)
             )
+            # 근거가 남김없이 확인되지 않은 채 승인했다면 그 사실을 남긴다.
+            content = DraftContent.model_validate(row.final_draft_json)
+            open_states = ("contradicted", "insufficient", "needs_source")
+            counts = Counter[str](p.status for s in content.sections for p in s.paragraphs)
             await write_draft_audit(
-                conn, user, draft_id, "DRAFT_APPROVED", content_sha256=expected_sha256
+                conn,
+                user,
+                draft_id,
+                "DRAFT_APPROVED",
+                content_sha256=expected_sha256,
+                unresolved={s: counts[s] for s in open_states if counts[s]},
             )
 
     async def check_rejectable(self, user: CurrentUser, draft_id: uuid.UUID) -> None:

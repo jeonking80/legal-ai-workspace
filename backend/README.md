@@ -92,6 +92,20 @@ uv run python -m app.cli eval review --help     # 사람 판정 기록
 돌리고, 중간에 끊기면 새로 시작하지 말고 `eval resume` 으로 잇는다.
 한도에 닿으면 `paused_budget` 으로 멈추고 소비량·초과 항목·중단 지점을 출력한다.
 
+`evals/scenario_b_drafts.json` 은 시나리오 B 서면 초안 6건(내용증명 4, 의견서 2)이다. 같은 명령에 `--dataset` 으로
+고르며, 정답과 채점 기준은 아직 사람이 검수하지 않았다. 초안은 사람이 다섯 축(당사자·쟁점·인용·논리·형식)을
+0~2점으로 매겨야 통과 여부가 정해진다.
+
+```bash
+uv run python -m app.cli eval estimate --dataset scenario_b_drafts
+# 초안 1건 상한(draft_agent) 실측: demo_temp 와 request 상한이 있어야 하고, 1건·1회만 허용한다
+uv run python -m app.cli eval run --dataset scenario_b_drafts --items b-04 --calibration-demo --confirm-live
+uv run python -m app.cli budget calibration-report
+uv run python -m app.cli eval review --run <ID> --item b-04 --scores 2,1,2,2,1 --reason "..."
+```
+
+초안의 한 요청은 질의응답보다 크다. `estimate` 의 "한 요청 최대"가 `request` 상한보다 크면 먼저 상한을 올린다.
+
 - 형식상 실패(응답 잘림·형식 오류·공급자 오류)로 생긴 보류는 통과로 세지 않는다.
 - 인용은 ID 가 아니라 인용한 구절의 위치가 기대한 조항 안에 있는지로 판정한다.
 - `eval resume` 은 공급자 장애로 답을 받지 못한 문항도 다시 묻는다. 같은 실행을 동시에 두 번 돌릴 수 없다.

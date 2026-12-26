@@ -524,7 +524,7 @@ stateDiagram-v2
 | 6.1 `document_chunks` | `chunk_index` 추가. |
 | 6.1 `embedding_cache` | 구현하지 않음(로컬 임베딩이라 비용이 없다). |
 | 6.1 접근 통제 | `app_runtime` 은 공개 코퍼스에 청크·인용 단위를 넣을 수 없다(RLS, 0004). 평가 테이블에는 권한이 없다(0005). |
-| 6.1 `eval_*` | `prompt_search_configs`·`config_id` 대신 `eval_runs.config_json` 에 프롬프트 해시·모델·검색 설정·자료 해시를 남긴다. `item_ids`, `purpose`, `llm_mode`, `stop_report` 추가. `rubric_scores`·`triggered_by`·`created_by` 는 이후 Phase 로 미룸. |
+| 6.1 `eval_*` | `prompt_search_configs`·`config_id` 대신 `eval_runs.config_json` 에 프롬프트 해시·모델·검색 설정·자료 해시를 남긴다. `item_ids`, `purpose`, `llm_mode`, `stop_report` 추가. `rubric_scores` 는 Phase 2(0007)에 추가, `triggered_by`·`created_by` 는 이후 Phase 로 미룸. |
 | 6.4 입력 한도 | 질문 600자, 문서 본문 20만 자, 질문당 내 문서 10개, 파일 20MB. 질문은 앞선 대화를 이어받지 않는다. |
 | 7.2 문항 스키마 | `expected_conclusion_polarity` 에 `not_applicable`(예/아니요가 아닌 질문, 극성 검사 생략) 추가. `expected_citation_ids` 의 배열 원소는 그중 하나만 인용하면 되는 대체 근거. `category`, `reference_answer`, `human_reviewed` 추가. |
 | 7.2 채점 | 필수 인용은 ID 문자열이 아니라 인용 구절이 기대한 단위 안에 있는지로 판정한다. 응답 잘림·형식·공급자 오류로 생긴 보류는 통과가 아니다. 모의 실행은 `abstain` 이며 측정값으로 쓰지 않는다. |
@@ -553,6 +553,12 @@ stateDiagram-v2
 | 4.1 자동 진행 | 화면이 `/run` 을 한 단계씩 되풀이해 부른다. 화면을 벗어나면 하던 단계까지만 저장하고 멈추며 `이어서 진행` 으로 재개한다. |
 | 4.2 재검증 배지 | 문단마다 `일치`(모든 인용 `SUPPORTED`)·`불일치`(하나라도 `CONTRADICTED`)·`확인필요`(근거 부족, 또는 법을 말하지만 인용 없음). 법을 말하지 않는 문단은 `인용 없음`. |
 | 4.3 승인 | `불일치`·`확인필요` 문단이 남아도 승인할 수 있으나, 검토자가 근거를 직접 확인했다고 표시해야 승인 버튼이 켜진다(화면에서만 확인하고 서버는 막지 않는다). |
+| 5.2 PII 차단 | 게이트웨이는 근거 ID(UUID)를 빼고 검사한다. 구절 ID 의 숫자가 약 0.16% 확률로 전화번호 모양이 되어, 그 구절을 담은 정상 요청이 늘 막혔다(당시 색인 244개 중 1개). |
+| 4.3 승인 감사 | 확인되지 않은 문단을 안고 승인하면 `DRAFT_APPROVED` 의 `detail` 에 상태별 문단 수(`unresolved`)를 남긴다. |
+| 7.3 실행 | 평가도 화면과 같은 `DraftWorkflowEngine` 으로 쓴다. 가린 글과 매칭까지 정해진 사건을 임시 문서·초안으로 넣고, 끝나면 결과만 `eval_run_items` 로 옮긴 뒤 지운다(로그인할 수 없는 전용 계정 명의). 예산 중단·공급자 장애 때는 초안을 남겨 두어 `eval resume` 이 멈춘 단계부터 잇는다. |
+| 7.3 채점 | `eval_run_items.rubric_scores`(0007). `eval review --scores` 로 다섯 축을 매기면 판정이 정해진다: **①·③은 2점, 나머지는 1점 이상**이면 통과. 초안이 만들어지지 않았거나 본문에 미검증 인용이 남으면 자동 실패이고, 그 밖에는 사람이 채점하기 전까지 통과로 세지 않는다. 쟁점별 근거 인용·역할과 별칭이 어긋난 표기·재검증 판정 수는 채점을 돕는 자료일 뿐이다. |
+| 7.3 문항 | `issues`(쟁점과 대체 가능한 근거), `pitfalls`, `reference` 를 둔다. 첨부 문서의 인용은 `doc1:제5조` 처럼 적는다. |
+| 5.4 초안 실측 | `eval run --dataset scenario_b_drafts --items <1건> --calibration-demo`. `CALIBRATION_DEMO` 로 `demo_temp` 상한을 쓰되 `draft_agent` 칸에 기록해 `budget calibration-report` 에 상한 하한값이 나온다. 평가와 실측에서는 다른 모델로 폴백하지 않는다. 반려 후 다시 쓰기·재검증도 같은 초안의 누적에 더해지므로 상한은 그만큼 여유를 둔다. |
 
 **알려진 한계**: 준용 조문을 따라가는 검색이 없다(예: 민법 제654조 → 제616조). 표준계약서 `별지1` 의 인용 단위가 커서 인용
 위치 판정이 느슨하다. 로그인 시도 제한과 nonce 기반 CSP 는 배포 전에 넣어야 한다.

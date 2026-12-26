@@ -17,11 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.citations.verifier import VerifiedAnswer, VerifiedCitation, VerifiedClaim
 from app.core.config import REPO_ROOT, Settings
+from app.eval.base import EvalError
 from app.eval.cli import render
 from app.eval.dataset import SCENARIOS, AdversarialItem, Dataset, NormalItem, load_dataset
 from app.eval.grader import Grade, Span, abstain_stage, grade
 from app.eval.metrics import ItemResult, repeatability, report, summarize
-from app.eval.runner import EvalError, EvalRunner, load_report, review
+from app.eval.runner import EvalRunner, load_report, review
 from app.ingestion.legal_chunker import chunk_document
 from app.llm.errors import ProviderError
 from app.llm.types import Purpose
@@ -480,7 +481,7 @@ async def test_late_resume_keeps_completed_status(owner: AsyncEngine, make: Make
     runner, provider = await make()
     run_id = await runner.start("dev_tuning_10", SMALL)
     with pytest.raises(EvalError, match="이미 끝난"):
-        await runner._execute(run_id, retry_provider_errors=True)
+        await runner._execute(run_id, resuming=True)
     assert (await load_report(owner, run_id))["status"] == "completed"
     assert len(provider.prompts) == 2
 

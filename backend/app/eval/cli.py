@@ -11,14 +11,17 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
-from app.eval.dataset import SCENARIOS, load_dataset
+from app.eval.base import EvalError, load_run, scenario_of
+from app.eval.dataset import DRAFT_SCENARIOS, SCENARIOS, load_dataset, load_draft_dataset
+from app.eval.drafts import RUBRIC, DraftEvalRunner, load_draft_report, score_draft
 from app.eval.metrics import TARGETS
-from app.eval.runner import EvalError, EvalRunner, load_report, review
+from app.eval.runner import EvalRunner, load_report, review
 from app.llm.catalog import ModelCatalog
 from app.llm.gateway import build_gateway
 from app.qa.service import QaService
 from app.retrieval.config import RetrievalConfig
 from app.retrieval.embedding import E5Embedding
+from app.retrieval.indexer import Indexer
 from app.retrieval.keywords import KeywordTokenizer
 from app.retrieval.search import HybridRetriever
 
@@ -42,7 +45,9 @@ def add_commands(groups: Any) -> None:
     cmd = groups.add_parser("eval").add_subparsers(dest="command", required=True)
 
     def targets(parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("--dataset", default="scenario_a_50", choices=sorted(SCENARIOS))
+        parser.add_argument(
+            "--dataset", default="scenario_a_50", choices=sorted(SCENARIOS | DRAFT_SCENARIOS)
+        )
         parser.add_argument("--items", help="쉼표로 나눈 문항 ID(생략하면 전체)")
 
     targets(cmd.add_parser("estimate", help="LLM 을 부르지 않고 호출 수·최대 비용을 계산"))
@@ -64,18 +69,20 @@ def add_commands(groups: Any) -> None:
         parser.add_argument("--run", required=True, type=uuid.UUID)
     judge.add_argument("--item", required=True)
     judge.add_argument("--repeat", type=int, default=1)
-    judge.add_argument("--verdict", required=True, choices=["pass", "fail"])
+    judge.add_argument("--verdict", choices=["pass", "fail"], help="시나리오 A")
+    judge.add_argument("--scores", help=f"시나리오 B: {', '.join(RUBRIC.values())} (예: 2,1,2,2,1)")
     judge.add_argument("--reason", required=True)
 
 
 async def run_command(args: argparse.Namespace, engine: AsyncEngine, settings: Settings) -> int:
+    if args.command in ("review", "report", "resume"):
+        drafting = await scenario_of(engine, args.run) in DRAFT_SCENARIOS.values()
+    else:
+        drafting = args.dataset in DRAFT_SCENARIOS
     if args.command == "review":
-        await review(engine, args.run, args.item, args.repeat, args.verdict, args.reason)
-        print("판정을 기록했습니다")
-        return 0
+        return await _review(args, engine, drafting)
     if args.command == "report":
-        body = await load_report(engine, args.run)
-        print(json.dumps(body, ensure_ascii=False, indent=2) if args.json else render(body))
+        print(await _report(engine, args.run, drafting, as_json=args.json))
         return 0
 
     if args.command in ("run", "resume") and settings.llm_mode == "live" and not args.confirm_live:
@@ -83,6 +90,8 @@ async def run_command(args: argparse.Namespace, engine: AsyncEngine, settings: S
             "실제 API 를 호출해 비용이 듭니다. eval estimate 로 최대 비용을 보고 "
             "승인을 받은 뒤 --confirm-live 를 붙여 주세요"
         )
+    if drafting:
+        return await _run_drafts(args, engine, settings)
     runner = await asyncio.to_thread(build_runner, engine, settings)
     if args.command == "resume":
         run_id = args.run
@@ -109,9 +118,70 @@ async def run_command(args: argparse.Namespace, engine: AsyncEngine, settings: S
             item_ids=ids,
             calibration_demo=args.calibration_demo,
         )
-    body = await load_report(engine, run_id)
-    print(render(body))
-    return 0 if body["status"] == "completed" else 1
+    return await _show(engine, run_id, drafting=False)
+
+
+async def _run_drafts(args: argparse.Namespace, engine: AsyncEngine, settings: Settings) -> int:
+    runner = await asyncio.to_thread(build_draft_runner, engine, settings)
+    if args.command == "resume":
+        await runner.resume(args.run)
+        return await _show(engine, args.run, drafting=True)
+    dataset = load_draft_dataset(settings.evals_dir, args.dataset)
+    ids = args.items.split(",") if args.items else None
+    if args.command == "estimate":
+        e = await runner.estimate(dataset.select(ids) if ids else dataset.items)
+        item_id, tokens, cost = e.largest_draft
+        print(
+            f"초안 {e.drafts}건, LLM 호출 {e.calls}회(재시도 제외, 1회 실행 기준)\n"
+            f"토큰 상한 {e.max_tokens:,} (한 요청 최대 {e.largest_request:,}), "
+            f"비용 상한 ${e.max_cost_usd:.2f}\n"
+            f"가장 큰 1건: {item_id} {tokens:,}토큰, ${cost:.2f}\n"
+            "입력은 바이트 수, 출력은 최대치, 재시도 2회까지 모두 쓴다고 본 값이다.\n"
+            "앞 단계의 답이 다음 입력이 되는 몫은 토큰당 4바이트로 가정했다.\n"
+            "실제 중단은 예산 상한이 맡는다."
+        )
+        return 0
+    run_id = await runner.start(
+        args.dataset,
+        dataset,
+        repeat=args.repeat,
+        item_ids=ids,
+        calibration_demo=args.calibration_demo,
+    )
+    return await _show(engine, run_id, drafting=True)
+
+
+async def _show(engine: AsyncEngine, run_id: uuid.UUID, *, drafting: bool) -> int:
+    print(await _report(engine, run_id, drafting))
+    async with engine.connect() as conn:
+        return 0 if (await load_run(conn, run_id)).status == "completed" else 1
+
+
+async def _report(
+    engine: AsyncEngine, run_id: uuid.UUID, drafting: bool, *, as_json: bool = False
+) -> str:
+    body = await (load_draft_report if drafting else load_report)(engine, run_id)
+    if as_json:
+        return json.dumps(body, ensure_ascii=False, indent=2)
+    return render_drafts(body) if drafting else render(body)
+
+
+async def _review(args: argparse.Namespace, engine: AsyncEngine, drafting: bool) -> int:
+    if drafting:
+        if not args.scores or args.verdict:
+            raise EvalError("시나리오 B 는 --verdict 대신 --scores 로 채점합니다")
+        given = args.scores.split(",")
+        if len(given) != len(RUBRIC) or not all(s.strip().isdecimal() for s in given):
+            raise EvalError(f"--scores 는 숫자 {len(RUBRIC)}개를 쉼표로 나눠 적습니다")
+        scores = dict(zip(RUBRIC, map(int, given), strict=True))
+        verdict = await score_draft(engine, args.run, args.item, args.repeat, scores, args.reason)
+        print(f"채점을 기록했습니다: {verdict}")
+        return 0
+    if not args.verdict or args.scores:
+        raise EvalError("시나리오 A 는 --verdict pass|fail 로 판정합니다")
+    await review(engine, args.run, args.item, args.repeat, args.verdict, args.reason)
+    print("판정을 기록했습니다")
+    return 0
 
 
 def build_runner(engine: AsyncEngine, settings: Settings) -> EvalRunner:
@@ -126,7 +196,23 @@ def build_runner(engine: AsyncEngine, settings: Settings) -> EvalRunner:
     return EvalRunner(engine, qa, spec, settings.llm_mode, progress=print)
 
 
-def render(body: dict[str, Any]) -> str:
+def build_draft_runner(engine: AsyncEngine, settings: Settings) -> DraftEvalRunner:
+    config = RetrievalConfig.load(settings.config_dir)
+    embedder = E5Embedding.from_config(config.embedding, settings.models_dir)
+    tokenizer = KeywordTokenizer()
+    catalog = ModelCatalog.load(settings.config_dir / "models.yaml")
+    return DraftEvalRunner(
+        engine,
+        HybridRetriever(config, embedder, tokenizer),
+        Indexer(embedder, tokenizer),
+        build_gateway(settings, engine),
+        {"main": catalog.route("main")[0], "light": catalog.route("light")[0]},
+        settings.llm_mode,
+        progress=print,
+    )
+
+
+def _header(body: dict[str, Any]) -> list[str]:
     metrics = body["metrics"]
     lines = [
         f"평가 {body['run_id']} · 상태 {body['status']} · {body['llm_mode']} · {body['model']}",
@@ -139,6 +225,11 @@ def render(body: dict[str, Any]) -> str:
     if stop := body["stop_report"]:
         lines.append(f"중단 보고: {json.dumps(stop, ensure_ascii=False)}")
         lines.append(f"이어서 실행: python -m app.cli eval resume --run {body['run_id']}")
+    return lines
+
+
+def render(body: dict[str, Any]) -> str:
+    metrics, lines = body["metrics"], _header(body)
     if not metrics["is_measurement"]:
         return "\n".join(lines)  # 뜻 없는 비율을 보여 주지 않는다
     for s in metrics["repeats"]:
@@ -171,6 +262,78 @@ def render(body: dict[str, Any]) -> str:
                 f"{', '.join(item['tags'])} | {item['question']}"
             )
     return "\n".join(lines)
+
+
+PARAGRAPH_MARKS = {
+    "supported": "일치",
+    "insufficient": "확인필요",
+    "contradicted": "불일치",
+    "needs_source": "확인필요(인용 없음)",
+    "uncited": "인용 없음",
+}
+
+
+def render_drafts(body: dict[str, Any]) -> str:
+    """사람이 읽고 채점할 수 있게 초안 전문과 점검 결과를 함께 적는다."""
+    metrics, lines = body["metrics"], _header(body)
+    lines += [
+        f"초안 완성 {_ratio(metrics['drafted'])} · 루브릭 통과 {_ratio(metrics['passed'])} · "
+        f"예정 {metrics['expected']}건 · LLM 호출 {metrics['llm_calls']}회",
+        f"본문에 남은 미검증 인용 {metrics['unverified_exposed']}건 · "
+        f"쟁점별 근거 인용 {_ratio(metrics['issues_cited'])} · "
+        f"당사자 혼선 의심 {metrics['party_suspects']}문단",
+    ]
+    for axis, label in RUBRIC.items():
+        score = metrics["rubric"][axis]
+        mean = "채점 전" if score["mean"] is None else f"{score['mean']:.2f}/2"
+        lines.append(f"  {label}: {mean} ({score['scored']}건)")
+    if metrics["pending_review"]:
+        lines.append(f"채점 대기: {_ids(metrics['pending_review'])}")
+    for item in body["items"]:
+        lines += _draft_lines(item, body["run_id"])
+    return "\n".join(lines)
+
+
+def _draft_lines(item: dict[str, Any], run_id: str) -> list[str]:
+    title = f"{item['item_id']} ({item['repeat']}회차) {item['verdict']} {', '.join(item['tags'])}"
+    lines = ["", f"## {title}", item["situation"], "", "### 사실관계", item["facts"]]
+    lines += [
+        f"- {source}: " + ", ".join(f"{t} = {a}" for t, a in tokens.items())
+        for source, tokens in item["aliases"].items()
+    ]
+    draft, checks = item["draft"], item["checks"]
+    if draft is None:
+        return [*lines, "", "초안이 만들어지지 않았습니다"]
+    lines += ["", f"### 초안: {draft['title']}"]
+    for section in draft["sections"]:
+        lines += ["", f"#### {section['heading']}"]
+        for p in section["paragraphs"]:
+            lines.append(f"[{PARAGRAPH_MARKS.get(p['status'], p['status'])}] {p['text']}")
+            lines += [
+                f"    > {c['canonical_citation_id']} ({c['verdict']}: {c['reason']})\n"
+                f"    > “{c['quote']}”"
+                for c in p["citations"]
+            ]
+    lines += ["", "### 본문에서 뺀 문단"]
+    lines += [f"- {e['reason']}: {e['text']}" for e in draft["excluded"]] or ["- 없음"]
+    lines += ["", "### 확인이 필요하다고 적은 사실"]
+    lines += [f"- {m}" for m in draft["missing_facts"]] or ["- 없음"]
+    lines += ["", "### 채점 자료"]
+    lines += [f"- 쟁점 [{'인용' if i['cited'] else '없음'}] {i['title']}" for i in checks["issues"]]
+    lines += [f"- 당사자 혼선 의심: {t}" for t in checks["party_suspects"]]
+    lines += [f"- 주의: {p}" for p in item["pitfalls"]]
+    lines.append(f"- 모범 결론: {item['reference']}")
+    if item["scores"]:
+        lines.append(
+            "- 점수: " + ", ".join(f"{label} {item['scores'][k]}" for k, label in RUBRIC.items())
+        )
+    else:
+        lines.append(
+            f"- 채점: python -m app.cli eval review --run {run_id} --item {item['item_id']} "
+            f'--repeat {item["repeat"]} --scores 2,2,2,2,2 --reason "..."  '
+            f"({', '.join(RUBRIC.values())} 순서, 각 0~2)"
+        )
+    return lines
 
 
 def _ratio(value: dict[str, Any]) -> str:

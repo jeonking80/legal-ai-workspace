@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable, Coroutine, Mapping
 from typing import Any
 
@@ -24,6 +25,7 @@ from app.llm.types import LLMRequest, LLMResult, ProviderResponse
 from app.pii.patterns import scan_kinds
 
 logger = logging.getLogger(__name__)
+_UUID = re.compile(r"(?<![0-9a-f-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f-])")
 
 
 async def _uninterrupted[T](coro: Coroutine[Any, Any, T]) -> T:
@@ -61,7 +63,7 @@ class LLMGateway:
     async def complete(self, req: LLMRequest) -> LLMResult:
         # 1. PII 최종 차단
         texts = [req.system, *(m.content for m in req.messages)]
-        kinds = {kind for text in texts for kind in self._scan(text)}
+        kinds = {kind for text in texts for kind in self._found(text)}
         if kinds:
             raise PiiLeakBlockedError(kinds)
 
@@ -112,9 +114,13 @@ class LLMGateway:
         )
         result = self._result(response, spec, source="live", fallback_used=fallback_used)
         # 캐시는 1순위 모델 키로만 읽으므로 폴백 응답은 저장하지 않는다.
-        if not fallback_used and result.is_complete and not self._scan(response.text):
+        if not fallback_used and result.is_complete and not self._found(response.text):
             await self._cache.put(cache_key(req, spec), spec, response)
         return result
+
+    def _found(self, text: str) -> set[str]:
+        """근거 ID(UUID)의 숫자가 전화번호처럼 보여 정상 요청이 막히지 않게 ID 는 빼고 찾는다."""
+        return self._scan(_UUID.sub(" ", text))
 
     async def _invoke(
         self, provider: LLMProvider, req: LLMRequest, spec: ModelSpec, reservation: Reservation

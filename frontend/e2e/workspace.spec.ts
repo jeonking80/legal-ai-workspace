@@ -181,6 +181,10 @@ test("초안을 쓰고, 반려를 반영하고, 승인까지 간다", async ({ p
   for (let i = 0; i < (await people.count()); i++) {
     await people.nth(i).selectOption(["임대인1", "임차인1", "기타인물1"][i] ?? "보증인1");
   }
+  // 가린 곳이 그대로면 뒤로 갔다 와도 고른 역할이 남는다.
+  await binding.getByRole("button", { name: "뒤로" }).click();
+  await page.getByRole("button", { name: "다음: 당사자 확인" }).click();
+  await expect(binding.getByLabel("사실관계 [인물B]")).toHaveValue("[케이스:임차인1]");
   await start.click();
 
   const status = (name: string) => work(page).getByRole("heading", { level: 2 }).filter({ hasText: name });
@@ -205,9 +209,10 @@ test("초안을 쓰고, 반려를 반영하고, 승인까지 간다", async ({ p
   };
   await openDraft();
   await expect(other.getByRole("button", { name: "승인하기" })).toHaveCount(0);
+  await other.getByText("사실관계와 가명").click();
+  await expect(other.getByRole("button", { name: "문서1 열기" })).toBeDisabled();
   await other.getByRole("button", { name: "내가 검토하기" }).click();
   await expect(other.getByRole("button", { name: "승인하기" })).toBeVisible();
-  await other.getByText("사실관계와 가명").click();
   await other.getByRole("button", { name: "문서1 열기" }).click();
   await expect(viewer(other).getByRole("heading", { level: 2 })).toHaveText("초안용 계약서");
   await other.getByLabel("반려 의견").fill("증액 한도를 고쳐 주세요. 문의 010-9999-8888");
@@ -232,7 +237,8 @@ test("초안을 쓰고, 반려를 반영하고, 승인까지 간다", async ({ p
   await expect(status("승인 대기")).toBeVisible();
 
   // 확인이 필요한 문단이 남았으면 직접 확인했다고 표시해야 승인할 수 있다.
-  await other.reload();
+  await other.getByRole("button", { name: "← 초안 목록" }).click();
+  await other.getByRole("tab", { name: "질문" }).click();
   await openDraft();
   await other.getByRole("button", { name: "승인하기" }).click();
   const approval = other.getByRole("dialog", { name: "이 초안을 승인할까요?" });

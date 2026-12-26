@@ -21,7 +21,7 @@ from app.ingestion.parsers import normalize, parse_file
 from app.pii.engine import PiiEngine, PiiSpan, mask
 from app.pii.patterns import scan_kinds
 from app.pii.review_store import EphemeralReviewStore, ReviewSession
-from app.retrieval.indexer import Indexer, insert_index, load_corpus_laws
+from app.retrieval.indexer import Indexer, PreparedIndex, insert_index, load_corpus_laws
 
 UploadType = Literal["contract", "case_doc"]
 
@@ -47,6 +47,34 @@ def reject_unmasked(*texts: str) -> None:
 class PendingReview:
     session: ReviewSession
     warnings: list[str]
+
+
+def id_prefix_of(doc_type: UploadType, document_id: uuid.UUID) -> str:
+    return f"{doc_type}:{document_id}:v1"
+
+
+async def store_document(
+    conn: AsyncConnection,
+    document_id: uuid.UUID,
+    doc_type: UploadType,
+    title_masked: str,
+    text_masked: str,
+    uploaded_by: uuid.UUID,
+    index: PreparedIndex,
+) -> None:
+    await conn.execute(
+        insert(Document).values(
+            id=document_id,
+            doc_type=doc_type,
+            title=title_masked,
+            source="사용자 업로드",
+            version="1",
+            masked_text=text_masked,
+            file_sha256=hashlib.sha256(text_masked.encode()).hexdigest(),
+            uploaded_by=uploaded_by,
+        )
+    )
+    await insert_index(conn, document_id, id_prefix_of(doc_type, document_id), index)
 
 
 class DocumentService:
@@ -88,26 +116,19 @@ class DocumentService:
             # 남겨 두면 이 문서를 쓰는 모든 질문이 LLM 게이트웨이에서 막히므로 저장 전에 돌려보낸다.
             reject_unmasked(body.text, title.text)
             document_id = uuid.uuid4()
-            prefix = f"{doc_type}:{document_id}:v1"
             async with self._engine.connect() as conn:
                 laws = await load_corpus_laws(conn)
             index = await asyncio.to_thread(
-                self._indexer.prepare, body.text, doc_type, prefix, laws
+                self._indexer.prepare,
+                body.text,
+                doc_type,
+                id_prefix_of(doc_type, document_id),
+                laws,
             )
             async with self._engine.begin() as conn:
-                await conn.execute(
-                    insert(Document).values(
-                        id=document_id,
-                        doc_type=doc_type,
-                        title=title.text,
-                        source="사용자 업로드",
-                        version="1",
-                        masked_text=body.text,
-                        file_sha256=hashlib.sha256(body.text.encode()).hexdigest(),
-                        uploaded_by=user.id,
-                    )
+                await store_document(
+                    conn, document_id, doc_type, title.text, body.text, user.id, index
                 )
-                await insert_index(conn, document_id, prefix, index)
                 for event, detail in (
                     ("DOCUMENT_UPLOADED", {"doc_type": doc_type}),
                     (

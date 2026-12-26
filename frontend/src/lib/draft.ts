@@ -83,7 +83,7 @@ export function unresolved(content: DraftContent): { bad: number; check: number 
 
 /** 서버의 권한 규칙과 같은 판단. 화면에 버튼을 보일지만 정하고, 막는 일은 서버가 한다. */
 export function permissions(user: Pick<User, "id" | "role">, draft: DraftDetail) {
-  const author = draft.author_id === user.id;
+  const author = draft.author_id === user.id && user.role !== "admin"; // 관리자는 열람만 한다
   const assigned = user.role === "reviewer" && !author && draft.reviewer_id === user.id;
   const waiting = draft.status === "PENDING_REVIEWER_APPROVAL";
   return {
@@ -94,6 +94,15 @@ export function permissions(user: Pick<User, "id" | "role">, draft: DraftDetail)
     claim: waiting && !author && user.role === "reviewer" && !draft.reviewer_id,
     decide: waiting && assigned,
   };
+}
+
+/** 첨부 문서는 작성자·맡은 검토자·관리자만 열 수 있다. */
+export function canOpenDocuments(user: Pick<User, "id" | "role">, draft: DraftDetail): boolean {
+  return (
+    user.role === "admin" ||
+    draft.author_id === user.id ||
+    (user.role === "reviewer" && draft.reviewer_id === user.id)
+  );
 }
 
 // ── 당사자 매칭 ─────────────────────────────────────────────────────────────

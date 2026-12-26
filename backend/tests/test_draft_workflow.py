@@ -276,7 +276,9 @@ async def test_draft_without_any_proven_paragraph_fails(api: Api) -> None:
     assert (await detail(kim, draft_id))["final_draft_json"] is None
 
 
-async def test_verifier_sees_only_pairs_and_its_verdict_is_shown(api: Api) -> None:
+async def test_verifier_sees_only_pairs_and_its_verdict_is_shown(
+    api: Api, owner: AsyncEngine
+) -> None:
     script, kim = Script(api), await api.client("kim")
     script.verdict = "CONTRADICTED"
     draft_id = await make_draft(kim)
@@ -285,6 +287,18 @@ async def test_verifier_sees_only_pairs_and_its_verdict_is_shown(api: Api) -> No
     assert "claim" in prompt and "보증금을 돌려주지" not in prompt and "<sources>" not in prompt
     first = paragraphs(await detail(kim, draft_id))[0]
     assert first["status"] == first["citations"][0]["verdict"].lower() == "contradicted"
+
+    # 불일치를 안고 승인하면 감사 기록에 남는다.
+    rev = await api.client("rev")
+    me = {"reviewer_id": await user_id(owner, "rev")}
+    await rev.post(f"/api/drafts/{draft_id}/assign-reviewer", json=me)
+    digest = (await detail(kim, draft_id))["verified_content_sha256"]
+    body = {"expected_content_sha256": digest}
+    assert (await rev.post(f"/api/drafts/{draft_id}/approve", json=body)).status_code == 200
+    (logged,) = await rows(
+        owner, "SELECT detail_json FROM audit_logs WHERE event_type = 'DRAFT_APPROVED'"
+    )
+    assert logged["detail_json"] == {"content_sha256": digest, "unresolved": {"contradicted": 1}}
 
 
 def test_missing_and_conflicting_verdicts_take_the_worse_side() -> None:

@@ -19,6 +19,7 @@ import { unitLabel } from "@/lib/citation";
 import {
   aliasName,
   BADGES,
+  canOpenDocuments,
   DOC_NAMES,
   EXCLUDED_REASONS,
   isRunStep,
@@ -166,6 +167,15 @@ export function DraftDetailView({
   const labels = new Map(
     (content?.sections ?? []).flatMap((s) => s.paragraphs.flatMap((p) => p.citations.map((c) => [c.id, label(c)]))),
   );
+  /** 다른 사람이 먼저 바꿔 실패했으면 지금 상태를 보여 준다. */
+  const orReload = async (work: () => Promise<unknown>) => {
+    try {
+      await work();
+    } catch (e) {
+      await reload().catch(() => undefined);
+      throw e;
+    }
+  };
   const afterChange = async () => {
     setEditing(false);
     await reload();
@@ -289,7 +299,7 @@ export function DraftDetailView({
               optional
               disabled={busy}
               onSend={async (text, spans) => {
-                await api.reviseDraft(id, text || null, spans);
+                await orReload(() => api.reviseDraft(id, text || null, spans));
                 await afterChange();
               }}
               onError={onError}
@@ -322,7 +332,7 @@ export function DraftDetailView({
                 variant="plain"
                 disabled={busy}
                 onSend={async (text, spans) => {
-                  await api.rejectDraft(id, text, spans);
+                  await orReload(() => api.rejectDraft(id, text, spans));
                   await reload();
                 }}
                 onError={onError}
@@ -340,10 +350,19 @@ export function DraftDetailView({
         {draft.attached_doc_ids.length > 0 && (
           <p className="mt-2 flex flex-wrap gap-2">
             {draft.attached_doc_ids.map((d, i) => (
-              <Button key={d} variant="plain" className="px-2 py-1" onClick={() => onOpenDocument(d)}>
+              <Button
+                key={d}
+                variant="plain"
+                className="px-2 py-1"
+                disabled={!canOpenDocuments(user, draft)}
+                onClick={() => onOpenDocument(d)}
+              >
                 문서{i + 1} 열기
               </Button>
             ))}
+            {!canOpenDocuments(user, draft) && (
+              <span className="self-center text-mute">검토를 맡으면 열 수 있습니다.</span>
+            )}
           </p>
         )}
         <dl className="mt-2 space-y-1">

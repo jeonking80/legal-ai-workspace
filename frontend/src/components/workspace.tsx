@@ -295,6 +295,7 @@ export function Workspace() {
               <div id="panel-draft" role="tabpanel" aria-labelledby="tab-draft" hidden={tab !== "draft"}>
                 <DraftPanel
                   user={user}
+                  active={tab === "draft"}
                   documents={documents}
                   onCite={cite}
                   onOpenDocument={open}

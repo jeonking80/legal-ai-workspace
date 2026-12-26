@@ -369,6 +369,8 @@ class EvalRunItem(Base):
     citation_report: Mapped[dict[str, Any]] = mapped_column(JSONB)
     human_verdict: Mapped[str | None] = mapped_column(Text)
     error_tags: Mapped[list[str]] = mapped_column(JSONB)
+    # 시나리오 B: 사람이 매긴 축별 점수(0~2)
+    rubric_scores: Mapped[dict[str, int] | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = _now()
 
 

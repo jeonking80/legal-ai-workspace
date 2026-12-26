@@ -37,7 +37,17 @@ __all__ = ["api"]
 
 S = DraftStatus
 FACTS = "임대인 홍길동은 보증금을 돌려주지 않는다. 임차인 김철수의 연락처는 010-9876-5432 이다."
-DRAFT = {"title": "내용증명", "sections": [{"text": "보증금을 반환하라", "n": 1}]}
+DRAFT = {
+    "title": "내용증명",
+    "sections": [
+        {
+            "heading": "요구",
+            "paragraphs": [{"text": "보증금을 반환하라", "citations": [], "status": "uncited"}],
+        }
+    ],
+    "excluded": [],
+    "missing_facts": [],
+}
 
 # ── 매칭 ─────────────────────────────────────────────────────────────────────
 

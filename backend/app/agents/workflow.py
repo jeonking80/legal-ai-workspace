@@ -109,13 +109,58 @@ class _Outcome:
     content: DraftContent | None = None
 
 
+@dataclass(frozen=True)
+class LlmCall[T: BaseModel]:
+    """단계별 LLM 호출 조건. 비용 상한을 미리 셈할 때도 같은 값을 쓴다."""
+
+    schema: type[T]
+    tier: Literal["main", "light"]
+    system: str
+    max_tokens: int
+
+    def request(self, prompt: str, *, step: str, billing: Billing, **kw: Any) -> LLMRequest:
+        return LLMRequest(
+            purpose=billing.purpose,
+            task_scope=billing.task_scope,
+            step_name=step,
+            tier=self.tier,
+            system=self.system,
+            messages=(Message(role="user", content=prompt),),
+            max_output_tokens=self.max_tokens,
+            response_schema=self.schema.model_json_schema(),
+            # 평가·실측에 다른 모델의 결과가 섞이지 않게 한다.
+            allow_fallback=billing.purpose is Purpose.DRAFT,
+            **kw,
+        )
+
+
+@dataclass(frozen=True)
+class Billing:
+    """어느 상한으로 셀 호출인가. task_id 가 없으면 초안마다 따로 센다."""
+
+    purpose: Purpose = Purpose.DRAFT
+    task_scope: TaskScope = TaskScope.DRAFT_AGENT
+    task_id: str | None = None
+
+
+FACTS_CALL = LlmCall(StructuredFacts, "light", prompts.FACTS_SYSTEM, 4_000)
+ISSUES_CALL = LlmCall(IssueChecklist, "main", prompts.ISSUES_SYSTEM, 6_000)
+DRAFT_CALL = LlmCall(GeneratedDraft, "main", prompts.DRAFT_SYSTEM, 12_000)
+VERIFY_CALL = LlmCall(PairVerdicts, "light", prompts.VERIFY_SYSTEM, 10_000)
+
+
 class DraftWorkflowEngine:
     def __init__(
-        self, engine: AsyncEngine, retriever: HybridRetriever, gateway: LLMGateway
+        self,
+        engine: AsyncEngine,
+        retriever: HybridRetriever,
+        gateway: LLMGateway,
+        billing: Billing | None = None,
     ) -> None:
         self._engine = engine
         self._retriever = retriever
         self._gateway = gateway
+        self._billing = billing or Billing()
 
     # ── 실행 ─────────────────────────────────────────────────────────────────
 
@@ -272,11 +317,8 @@ class DraftWorkflowEngine:
         facts = to_aliases(run.row.facts_masked, run.binding[FACTS])
         out = await self._ask(
             run,
-            StructuredFacts,
-            tier="light",
-            system=prompts.FACTS_SYSTEM,
-            prompt=prompts.facts_prompt(run.row.doc_type, facts),
-            max_tokens=4_000,
+            FACTS_CALL,
+            prompts.facts_prompt(run.row.doc_type, facts),
         )
         return _Outcome(out.model_dump(mode="json"))
 
@@ -311,13 +353,10 @@ class DraftWorkflowEngine:
         facts = StructuredFacts.model_validate(run.results[_S.FACT_STRUCTURING])
         out = await self._ask(
             run,
-            IssueChecklist,
-            tier="main",
-            system=prompts.ISSUES_SYSTEM,
-            prompt=prompts.issues_prompt(
+            ISSUES_CALL,
+            prompts.issues_prompt(
                 run.row.doc_type, facts.facts, _aliased(await self._chunks(run), run)
             ),
-            max_tokens=6_000,
         )
         return _Outcome(out.model_dump(mode="json"))
 
@@ -329,10 +368,8 @@ class DraftWorkflowEngine:
         previous = run.row.final_draft_json if run.revising else None
         out = await self._ask(
             run,
-            GeneratedDraft,
-            tier="main",
-            system=prompts.DRAFT_SYSTEM,
-            prompt=prompts.draft_prompt(
+            DRAFT_CALL,
+            prompts.draft_prompt(
                 run.row.doc_type,
                 facts.facts,
                 checklist.issues,
@@ -342,7 +379,6 @@ class DraftWorkflowEngine:
                 feedback=run.row.reviewer_feedback_masked,
                 instruction=run.instruction,
             ),
-            max_tokens=12_000,
         )
         verifier = CitationVerifier(
             {c.chunk_id: c.units for c in chunks},
@@ -396,11 +432,8 @@ class DraftWorkflowEngine:
         if pairs:
             verdicts = await self._ask(
                 run,
-                PairVerdicts,
-                tier="light",
-                system=prompts.VERIFY_SYSTEM,
-                prompt=prompts.verify_prompt(pairs),
-                max_tokens=10_000,
+                VERIFY_CALL,
+                prompts.verify_prompt(pairs),
             )
         content = apply_verdicts(content, verdicts.results)
         return _Outcome(
@@ -420,12 +453,8 @@ class DraftWorkflowEngine:
     async def _ask[T: BaseModel](
         self,
         run: _Run,
-        schema: type[T],
-        *,
-        tier: Literal["main", "light"],
-        system: str,
+        call: LlmCall[T],
         prompt: str,
-        max_tokens: int,
     ) -> T:
         """형식이 틀린 응답만 한 번 더 묻는다."""
         while True:
@@ -434,22 +463,12 @@ class DraftWorkflowEngine:
             version = prompts.PROMPT_VERSION + (f"#{run.attempt}" if run.attempt > 1 else "")
             run.calls += 1
             result = await self._gateway.complete(
-                LLMRequest(
-                    purpose=Purpose.DRAFT,
-                    task_scope=TaskScope.DRAFT_AGENT,
-                    task_id=str(run.row.id),
-                    step_name=run.step,
-                    tier=tier,
+                call.request(
+                    prompt + (prompts.RETRY_NOTE if retry else ""),
+                    step=run.step,
+                    billing=self._billing,
+                    task_id=self._billing.task_id or str(run.row.id),
                     prompt_version=version,
-                    system=system,
-                    messages=(
-                        Message(
-                            role="user", content=prompt + (prompts.RETRY_NOTE if retry else "")
-                        ),
-                    ),
-                    max_output_tokens=max_tokens,
-                    response_schema=schema.model_json_schema(),
-                    allow_fallback=True,
                     user_id=run.user.id,
                 )
             )
@@ -458,7 +477,7 @@ class DraftWorkflowEngine:
             if not result.is_complete:
                 raise DraftStepError("LLM_RESPONSE_INCOMPLETE", "AI 응답이 끝까지 오지 않았습니다")
             try:
-                return schema.model_validate_json(result.text)
+                return call.schema.model_validate_json(result.text)
             except ValidationError:
                 if retry or run.retries_left <= 0:
                     raise DraftStepError(

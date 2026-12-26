@@ -13,6 +13,7 @@ const TIME = new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium", timeStyle: 
 
 export function DraftPanel({
   user,
+  active,
   documents,
   onCite,
   onOpenDocument,
@@ -20,6 +21,7 @@ export function DraftPanel({
   onError,
 }: {
   user: User;
+  active: boolean;
   documents: DocumentSummary[];
   onCite: (citation: CitedSpan) => void;
   onOpenDocument: (id: string) => void;
@@ -56,6 +58,7 @@ export function DraftPanel({
   return (
     <DraftList
       user={user}
+      active={active}
       onNew={() => setView({ name: "new" })}
       onOpen={(id) => setView({ name: "draft", id, autoStart: false })}
       onError={onError}
@@ -65,11 +68,13 @@ export function DraftPanel({
 
 function DraftList({
   user,
+  active,
   onNew,
   onOpen,
   onError,
 }: {
   user: User;
+  active: boolean;
   onNew: () => void;
   onOpen: (id: string) => void;
   onError: (error: unknown) => void;
@@ -78,22 +83,27 @@ function DraftList({
   const [error, setError] = useState("");
 
   useEffect(() => {
-    let active = true;
+    if (!active) return; // 탭으로 돌아올 때마다 새로 읽는다
+    let alive = true;
     api.drafts().then(
-      (list) => active && setDrafts(list),
+      (list) => {
+        if (!alive) return;
+        setDrafts(list);
+        setError("");
+      },
       (e: unknown) => {
-        if (!active) return;
+        if (!alive) return;
         setError(messageOf(e));
         onError(e);
       },
     );
     return () => {
-      active = false;
+      alive = false;
     };
-  }, [onError]);
+  }, [active, onError]);
 
   const mine = drafts?.filter((d) => d.author_id === user.id) ?? [];
-  const others = drafts?.filter((d) => d.author_id !== user.id) ?? [];
+  const others = drafts?.filter((d) => user.role === "admin" || d.author_id !== user.id) ?? [];
   return (
     <div className="space-y-6 p-5">
       {user.role !== "admin" && <Button onClick={onNew}>새 초안 쓰기</Button>}

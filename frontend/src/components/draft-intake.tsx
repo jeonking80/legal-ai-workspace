@@ -45,6 +45,7 @@ export function DraftIntake({
   const [pending, setPending] = useState<Pending | null>(null);
   const [binding, setBinding] = useState<BindingPreview | null>(null);
   const [picks, setPicks] = useState<Aliases>({});
+  const [matched, setMatched] = useState(""); // picks 를 고를 때 본 글의 해시
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -75,6 +76,7 @@ export function DraftIntake({
     void guarded(async () => {
       const created = await api.createDraft({ doc_type: type, facts, document_ids: attached });
       const map = new OffsetMap(created.facts);
+      setMatched("");
       setPending({
         id: created.draft_id,
         facts: created.facts,
@@ -92,7 +94,8 @@ export function DraftIntake({
     void guarded(async () => {
       const next = await api.previewDraft(current.id, codeSpans(current));
       // 가린 곳이 달라지면 [인물A] 가 가리키는 사람도 달라지므로 앞서 고른 역할을 버린다.
-      if (next.facts_sha256 !== binding?.facts_sha256) setPicks({});
+      if (next.facts_sha256 !== matched) setPicks({});
+      setMatched(next.facts_sha256);
       setBinding(next);
     });
   }

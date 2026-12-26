@@ -5,6 +5,7 @@ import {
   aliasName,
   aliasOptions,
   batches,
+  canOpenDocuments,
   pendingStep,
   permissions,
   pruneEdit,
@@ -47,7 +48,16 @@ test("역할과 상태에 맞는 행동만 보인다", () => {
   // 작성자는 검토자 역할이 있어도 자기 초안을 승인할 수 없다.
   assert.deepEqual(on("kim", "reviewer", { ...waiting, reviewer_id: "kim" }), ["edit", "assign"]);
   assert.deepEqual(on("root", "admin", waiting), []);
+  assert.deepEqual(on("kim", "admin", waiting), []);
   assert.deepEqual(on("kim", "practitioner", { status: "APPROVED" }), []);
+});
+
+test("첨부 문서는 검토를 맡은 뒤에 열 수 있다", () => {
+  const rev = { id: "rev", role: "reviewer" } as const;
+  assert.equal(canOpenDocuments(rev, draft({})), false);
+  assert.equal(canOpenDocuments(rev, draft({ reviewer_id: "rev" })), true);
+  assert.equal(canOpenDocuments({ id: "kim", role: "practitioner" }, draft({})), true);
+  assert.equal(canOpenDocuments({ id: "root", role: "admin" }, draft({})), true);
 });
 
 test("같은 별칭은 다른 자료에서만 다시 고를 수 있다", () => {

@@ -11,6 +11,7 @@ from app.llm.errors import (
     ProviderError,
 )
 from app.llm.types import Message, ProviderResponse, Purpose, TaskScope
+from app.pii.patterns import scan_kinds
 from tests.helpers import (
     OK,
     RESERVED,
@@ -90,6 +91,16 @@ async def test_legal_text_is_not_mistaken_for_pii(runtime) -> None:
     await gateway(runtime, StubProvider()).complete(
         request(messages=(Message(role="user", content=text),))
     )
+
+
+async def test_source_ids_are_not_mistaken_for_phone_numbers(runtime) -> None:
+    source = '<source chunk_id="8d1e6b18-48c0-4261-a3d0-f0620087753c">'
+    assert scan_kinds(source) == {"전화번호"}
+    ask = gateway(runtime, StubProvider()).complete
+    await ask(request(messages=(Message(role="user", content=source),)))
+    for leak in ("010-1234-5678", "f0620087753c"):  # ID 옆이나 ID 가 아닌 곳의 번호는 막는다
+        with pytest.raises(PiiLeakBlockedError):
+            await ask(request(messages=(Message(role="user", content=f"{source} {leak}"),)))
 
 
 async def test_cache_is_used_for_qa_but_never_read_for_eval(owner, runtime) -> None:

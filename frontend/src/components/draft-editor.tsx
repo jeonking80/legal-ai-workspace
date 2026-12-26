@@ -61,7 +61,6 @@ export function DraftEditor({
       });
       onSaved();
     } catch (e) {
-      setBusy(false);
       if (e instanceof ApiError && e.code === "PII_CONFIRMATION_REQUIRED") {
         try {
           const found = await findSuspects();
@@ -74,6 +73,8 @@ export function DraftEditor({
       }
       setError(messageOf(e));
       onError(e);
+    } finally {
+      setBusy(false);
     }
   }
 
