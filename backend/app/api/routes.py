@@ -349,11 +349,7 @@ async def edit_draft(
 
 
 class ReviseBody(_Body):
-    instruction: Annotated[
-        str | None,
-        _NORMALIZE,
-        Field(max_length=2_000),
-    ] = None
+    instruction: Annotated[Normalized, Field(max_length=2_000)] | None = None
     pii_spans: list[SpanModel] | None = Field(default=None, max_length=200)
 
 

@@ -113,7 +113,7 @@ export function DocumentViewer({
         <p className="mt-0.5 text-sm text-mute">
           {doc.is_public_corpus
             ? `공개 자료, ${doc.version}${doc.effective_date ? `, ${doc.effective_date} 기준` : ""}`
-            : "내가 올린 문서. 개인정보를 가린 글만 보관합니다."}
+            : "올린 문서. 개인정보를 가린 글만 보관합니다."}
         </p>
         {toc.length > 0 && (
           <select

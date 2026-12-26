@@ -3,6 +3,7 @@
 import { Button, Modal } from "@/components/ui";
 import type { BudgetReport } from "@/lib/api";
 import { SCOPE_LABELS, type Gauge } from "@/lib/budget";
+import { isRunStep, STEP_LABELS } from "@/lib/draft";
 
 const BAR = { unset: "bg-line", ok: "bg-act", warning: "bg-[#d9730d]", stopped: "bg-stop" };
 
@@ -63,7 +64,7 @@ export function HardStopModal({
 }) {
   const stopped = gauges.filter((g) => g.level === "stopped");
   return (
-    <Modal title="예산 한도에 도달해 질문을 멈췄습니다" onClose={onClose}>
+    <Modal title="예산 한도에 도달해 작업을 멈췄습니다" onClose={onClose}>
       <dl className="mt-4 space-y-2 text-sm">
         {stopped.map((g) => (
           <div key={g.scope} className="flex justify-between gap-4 border-b border-line pb-2">
@@ -82,7 +83,7 @@ export function HardStopModal({
             <div className="flex justify-between gap-4 border-b border-line pb-2">
               <dt className="font-semibold">멈춘 곳</dt>
               <dd>
-                {report.stopped_at_step === "QA_ANSWER" ? "답변 생성" : report.stopped_at_step}, 요청{" "}
+                {isRunStep(report.stopped_at_step) ? STEP_LABELS[report.stopped_at_step] : "답변 생성"}, 요청{" "}
                 {report.requested_tokens.toLocaleString()}토큰
               </dd>
             </div>
@@ -90,7 +91,7 @@ export function HardStopModal({
         )}
       </dl>
       <p className="mt-4 text-sm text-mute">
-        문서 열람은 계속할 수 있습니다. 질문을 다시 열려면 운영자가 한도를 조정하거나 잠금을 풀어야 합니다.
+        문서 열람은 계속할 수 있습니다. 질문과 초안 작성을 다시 하려면 운영자가 한도를 조정하거나 잠금을 풀어야 합니다.
       </p>
       <div className="mt-5 text-right">
         <Button onClick={onClose}>확인</Button>

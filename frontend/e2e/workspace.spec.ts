@@ -142,11 +142,154 @@ test("질문의 개인정보는 확인 창을 거쳐 가명으로 바뀐다", as
   await expect(work(page).getByRole("heading", { name: /\[질문:연락처1\] 임대인이/ })).toBeVisible();
 });
 
+test("초안을 쓰고, 반려를 반영하고, 승인까지 간다", async ({ page, browser }) => {
+  await login(page);
+  await page.getByLabel("올릴 문서").setInputFiles({
+    name: "초안용_계약서.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from(CONTRACT),
+  });
+  await page.getByLabel(/올린 원본이 즉시 폐기되는 것에 동의/).check();
+  await page.getByRole("button", { name: "검수 완료" }).click();
+
+  await page.getByRole("tab", { name: "서면 초안" }).click();
+  await page.getByRole("button", { name: "새 초안 쓰기" }).click();
+  await page
+    .getByLabel("사실관계", { exact: true })
+    .fill("😀 임대인 홍길동은 임차인 김철수에게 보증금을 두 배로 올려 달라고 했다. 연락처는 010-1234-5678 이다.");
+  await page.getByRole("checkbox", { name: "초안용 계약서" }).check();
+  await page.getByRole("button", { name: "다음: 개인정보 확인" }).click();
+  const facts = work(page).getByLabel("사실관계에서 가릴 부분 선택");
+  await expect(facts.locator("mark", { hasText: "010-1234-5678" })).toBeVisible();
+  for (const name of ["홍길동", "김철수"]) {
+    if (await facts.locator("mark", { hasText: name }).count()) continue;
+    await work(page).getByLabel("직접 가릴 표현").fill(name);
+    await work(page).getByRole("button", { name: "추가" }).click();
+  }
+  await page.getByRole("button", { name: "다음: 당사자 확인" }).click();
+
+  // 인물은 모두 정해야 하고, 같은 자료의 두 사람을 같은 역할로 묶을 수 없다.
+  const binding = page.getByRole("dialog", { name: "누가 누구인지 정해 주세요" });
+  const start = binding.getByRole("button", { name: "초안 작성 시작" });
+  await expect(start).toBeDisabled();
+  await binding.getByLabel("사실관계 [인물A]").selectOption("임대인1");
+  await expect(
+    binding.getByLabel("사실관계 [인물B]").locator("option", { hasText: /^임대인1$/ }),
+  ).toBeDisabled();
+  await binding.getByLabel("사실관계 [인물B]").selectOption("임차인1");
+  const people = binding.getByLabel(/^문서1 \[인물/);
+  for (let i = 0; i < (await people.count()); i++) {
+    await people.nth(i).selectOption(["임대인1", "임차인1", "기타인물1"][i] ?? "보증인1");
+  }
+  await start.click();
+
+  const status = (name: string) => work(page).getByRole("heading", { level: 2 }).filter({ hasText: name });
+  await expect(status("승인 대기")).toBeVisible();
+  const body = page.getByRole("article", { name: "초안 본문" });
+  await expect(body.locator('[data-status="contradicted"]')).toContainText("불일치");
+  await expect(body).not.toContainText("두 배로");
+  await expect(page.getByRole("region", { name: "본문에서 뺀 내용" })).toContainText("두 배로 올려도 됩니다");
+  for (const secret of ["홍길동", "김철수", "010-1234-5678"]) {
+    await expect(page.locator("body")).not.toContainText(secret);
+  }
+  await body.getByRole("button", { name: "주택임대차보호법 시행령 제8조 제1항" }).click();
+  await expect(page.getByTestId("citation-highlight")).toHaveText("20분의 1의 금액을 초과하지 못한다");
+
+  // 검토자: 스스로 맡고, 첨부 문서를 열고, 개인정보를 가린 의견으로 반려한다.
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "ko-KR" });
+  const other = await context.newPage();
+  await login(other, "reviewer");
+  const openDraft = async () => {
+    await other.getByRole("tab", { name: "서면 초안" }).click();
+    await other.getByRole("button", { name: /내용증명.*승인 대기/ }).click();
+  };
+  await openDraft();
+  await expect(other.getByRole("button", { name: "승인하기" })).toHaveCount(0);
+  await other.getByRole("button", { name: "내가 검토하기" }).click();
+  await expect(other.getByRole("button", { name: "승인하기" })).toBeVisible();
+  await other.getByText("사실관계와 가명").click();
+  await other.getByRole("button", { name: "문서1 열기" }).click();
+  await expect(viewer(other).getByRole("heading", { level: 2 })).toHaveText("초안용 계약서");
+  await other.getByLabel("반려 의견").fill("증액 한도를 고쳐 주세요. 문의 010-9999-8888");
+  await other.getByRole("button", { name: "반려하기" }).click();
+  await other.getByRole("dialog").getByRole("button", { name: "가리고 반려하기" }).click();
+  await expect(other.getByRole("region", { name: "반려 의견" })).toContainText("[의견:연락처1]");
+
+  // 작성자: 의견대로 다시 쓰게 하고, 글을 직접 고친다. 고칠 때마다 다시 검증한다.
+  await page.getByRole("button", { name: "← 초안 목록" }).click();
+  await page.getByRole("button", { name: /내용증명.*반려됨/ }).click();
+  await expect(page.getByRole("region", { name: "반려 의견" })).toContainText("증액 한도를 고쳐 주세요");
+  await page.getByRole("button", { name: "다시 쓰기" }).click();
+  await expect(status("승인 대기")).toBeVisible();
+  await expect(body.locator('[data-status="supported"]')).toContainText("20분의 1까지만");
+  await page.getByRole("button", { name: "직접 고치기" }).click();
+  await page.getByLabel("1번째 항목 2번째 문단").fill("임차인 김철수에게 답하여 주시기 바랍니다.");
+  await page.getByRole("button", { name: "저장하고 재검증" }).click();
+  await expect(work(page).getByRole("alert")).toContainText("개인정보로 보이는 표현이 있습니다: 김철수");
+  await page.getByLabel("1번째 항목 2번째 문단").fill("민법에 따라 10일 안에 답하여 주시기 바랍니다.");
+  await page.getByRole("button", { name: "저장하고 재검증" }).click();
+  await expect(body.locator('[data-status="needs_source"]')).toContainText("10일 안에");
+  await expect(status("승인 대기")).toBeVisible();
+
+  // 확인이 필요한 문단이 남았으면 직접 확인했다고 표시해야 승인할 수 있다.
+  await other.reload();
+  await openDraft();
+  await other.getByRole("button", { name: "승인하기" }).click();
+  const approval = other.getByRole("dialog", { name: "이 초안을 승인할까요?" });
+  await expect(approval).toContainText("확인필요 1개");
+  await expect(approval.getByRole("button", { name: "승인" })).toBeDisabled();
+  await approval.getByLabel(/직접 확인했습니다/).check();
+  await approval.getByRole("button", { name: "승인" }).click();
+  await expect(work(other)).toContainText("승인이 끝난 초안입니다");
+  await expect(work(other)).toContainText("시스템 외부 수작업");
+  await context.close();
+});
+
+test("멈춘 초안은 이유를 알리고 멈춘 단계부터 이어서 한다", async ({ page }) => {
+  await login(page);
+  await page.getByRole("tab", { name: "서면 초안" }).click();
+  await page.getByRole("button", { name: "새 초안 쓰기" }).click();
+  await page
+    .getByLabel("사실관계", { exact: true })
+    .fill("보증금을 5퍼센트 넘게 올려 달라는 요구를 받았다. 계약 기간은 아직 남아 있다.");
+  await page.getByRole("button", { name: "다음: 개인정보 확인" }).click();
+  await page.getByRole("button", { name: "다음: 당사자 확인" }).click();
+  let calls = 0;
+  const report = {
+    exceeded_scope: "daily",
+    stopped_at_step: "RETRIEVAL",
+    consumed_tokens: 900,
+    requested_tokens: 200,
+    max_tokens: 1000,
+    reason: "limit",
+  };
+  await page.route("**/api/drafts/*/run", async (route) => {
+    if (++calls === 2) return route.fulfill({ status: 503, json: { code: "X", message: "잠시 멈췄습니다" } });
+    if (calls === 3) return route.fulfill({ json: { status: "PAUSED_BUDGET", stopped: { error: "BUDGET_HARD_STOP", report } } });
+    return route.continue();
+  });
+  await page.getByRole("dialog").getByRole("button", { name: "초안 작성 시작" }).click();
+  await expect(work(page).getByRole("alert")).toHaveText("잠시 멈췄습니다");
+  const current = page.getByRole("list", { name: "진행 단계" }).locator('[aria-current="step"]');
+  await expect(current).toContainText("조문·판례 찾기");
+  const resume = page.getByRole("button", { name: "이어서 진행" });
+  await resume.click();
+  const stopped = page.getByRole("dialog", { name: "예산 한도에 도달해 작업을 멈췄습니다" });
+  await expect(stopped).toContainText("조문·판례 찾기, 요청 200토큰");
+  await stopped.getByRole("button", { name: "확인" }).click();
+  await resume.click();
+  await expect(current).toContainText("검토자 승인");
+  expect(calls).toBe(7); // 단계 5번 + 멈춤 2번. 끝난 단계를 다시 하지 않는다.
+});
+
 test("관리자는 열람만 한다", async ({ page }) => {
   await login(page, "admin");
   await expect(page.getByRole("button", { name: "문서 올리기" })).toHaveCount(0);
   await expect(page.getByLabel("무엇을 확인할까요?")).toHaveCount(0);
-  await expect(page.getByText("감사 기록이 남습니다")).toBeVisible();
+  await expect(page.getByText("다른 사람이 올린 문서를 열면 감사 기록이 남습니다")).toBeVisible();
+  await page.getByRole("tab", { name: "서면 초안" }).click();
+  await expect(page.getByRole("heading", { name: "모든 초안" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "새 초안 쓰기" })).toHaveCount(0);
 });
 
 test("80% 경고와 100% 중단 안내", async ({ page }) => {
@@ -169,7 +312,7 @@ test("80% 경고와 100% 중단 안내", async ({ page }) => {
   await expect(page.getByText("오늘 예산의 85%")).toBeVisible();
   await page.route("**/api/budget/status", (route) => route.fulfill({ json: daily(1000, true) }));
   await page.reload();
-  const dialog = page.getByRole("dialog", { name: "예산 한도에 도달해 질문을 멈췄습니다" });
+  const dialog = page.getByRole("dialog", { name: "예산 한도에 도달해 작업을 멈췄습니다" });
   await expect(dialog).toContainText("1,000토큰 사용 / 1,000");
   await dialog.getByRole("button", { name: "확인" }).click();
   await expect(dialog).toHaveCount(0);

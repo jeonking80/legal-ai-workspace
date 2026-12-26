@@ -147,6 +147,7 @@ async def test_each_call_runs_one_step_until_review(api: Api, owner: AsyncEngine
     assert seen == [*STEPS[1:], "PENDING_REVIEWER_APPROVAL"]
     assert script.calls == 4  # 검색은 LLM 을 부르지 않는다
     draft = await detail(kim, draft_id)
+    assert [d["title"] for d in (await kim.get("/api/drafts")).json()] == ["내용증명"]
     assert [s["step_name"] for s in draft["steps"]] == STEPS
     first, second = paragraphs(draft)
     assert (first["status"], second["status"]) == ("supported", "uncited")
@@ -653,3 +654,11 @@ async def test_rejected_draft_is_revised_from_generation(api: Api, owner: AsyncE
     assert "<previous_draft>" not in first
     for expected in ("이행 기한을 적어", "[지시:인물A] 부분만", "증액 한도를 지켜야"):
         assert expected in second
+
+
+async def test_revise_accepts_an_explicit_null_instruction(api: Api) -> None:
+    """화면은 지시를 적지 않으면 null 을 보낸다. 형식 검사에서 서버 오류가 나면 안 된다."""
+    kim = await api.client("kim")
+    draft_id = await make_draft(kim)
+    res = await kim.post(f"/api/drafts/{draft_id}/revise", json={"instruction": None})
+    assert res.json()["code"] == "INVALID_STATE"

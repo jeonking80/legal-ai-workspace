@@ -76,6 +76,84 @@ export interface BudgetItem {
   reserved_cost_usd?: string | number;
 }
 
+export type DraftType = "notice" | "review_opinion";
+export type RunStep =
+  | "FACT_STRUCTURING"
+  | "RETRIEVAL"
+  | "ISSUE_CHECKLIST"
+  | "DRAFT_GENERATION"
+  | "INDEPENDENT_VERIFICATION";
+export type DraftStatus =
+  | RunStep
+  | "PENDING_REVIEWER_APPROVAL"
+  | "APPROVED"
+  | "REJECTED"
+  | "USER_EDITING"
+  | "PAUSED_BUDGET"
+  | "FAILED";
+export interface DraftSummary {
+  id: string;
+  doc_type: DraftType;
+  title: string | null;
+  status: DraftStatus;
+  author_id: string;
+  reviewer_id: string | null;
+  updated_at: string;
+}
+export interface DraftCitation {
+  id: string;
+  document_id: string;
+  canonical_citation_id: string;
+  quote: string;
+  char_start: number;
+  char_end: number;
+  verdict: "SUPPORTED" | "INSUFFICIENT" | "CONTRADICTED" | null;
+  reason: string;
+}
+export type ParagraphStatus =
+  | "unchecked"
+  | "supported"
+  | "insufficient"
+  | "contradicted"
+  | "needs_source"
+  | "uncited";
+export interface DraftContent {
+  title: string;
+  sections: {
+    heading: string;
+    paragraphs: { text: string; citations: DraftCitation[]; status: ParagraphStatus }[];
+  }[];
+  excluded: { text: string; reason: string }[];
+  missing_facts: string[];
+}
+export interface DraftDetail extends Omit<DraftSummary, "title"> {
+  attached_doc_ids: string[];
+  facts_masked: string;
+  /** {출처: {문서 가명: 초안 별칭}} */
+  entity_binding_json: Record<string, Record<string, string>>;
+  resume_step: RunStep | null;
+  final_draft_json: DraftContent | null;
+  verified_content_sha256: string | null;
+  reviewer_feedback_masked: string | null;
+  steps: { step_name: string; error: string | null; budget_report: BudgetReport | null }[];
+  pseudonym_notice: string;
+}
+export interface BindingSource {
+  key: string;
+  label: string;
+  tokens: { token: string; hint: string }[];
+}
+export interface BindingPreview {
+  facts_masked: string;
+  facts_sha256: string;
+  sources: BindingSource[];
+}
+export type Aliases = Record<string, Record<string, string>>;
+export interface DraftEdit {
+  title: string;
+  sections: { heading: string; paragraphs: { text: string; citation_ids: string[] }[] }[];
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -140,6 +218,26 @@ export const api = {
     session_id?: string;
     pii_spans?: PiiSpan[];
   }) => post<QaResult>("/qa/ask", body),
+  checkTextPii: (text: string) => post<{ text: string; spans: PiiSpan[] }>("/pii/check", { text }),
+  drafts: () => call<DraftSummary[]>("/drafts"),
+  draft: (id: string) => call<DraftDetail>(`/drafts/${id}`),
+  createDraft: (body: { doc_type: DraftType; facts: string; document_ids: string[] }) =>
+    post<{ draft_id: string; facts: string; spans: PiiSpan[] }>("/drafts", body),
+  previewDraft: (id: string, spans: PiiSpan[]) => post<BindingPreview>(`/drafts/${id}/preview`, { spans }),
+  confirmDraft: (id: string, body: { spans: PiiSpan[]; facts_sha256: string; aliases: Aliases }) =>
+    post<{ draft_id: string }>(`/drafts/${id}/confirm-pii-and-binding`, body),
+  runDraft: (id: string) =>
+    post<{ status: DraftStatus; stopped: { error: string; report?: BudgetReport } | null }>(`/drafts/${id}/run`),
+  editDraft: (id: string, body: DraftEdit & { expected_content_sha256: string; pii_confirmed: boolean }) =>
+    post<void>(`/drafts/${id}/edit`, body),
+  reviseDraft: (id: string, instruction: string | null, pii_spans?: PiiSpan[]) =>
+    post<void>(`/drafts/${id}/revise`, { instruction, pii_spans }),
+  reviewers: () => call<{ id: string; name: string }[]>("/reviewers"),
+  assignReviewer: (id: string, reviewer_id: string) => post<void>(`/drafts/${id}/assign-reviewer`, { reviewer_id }),
+  approveDraft: (id: string, expected_content_sha256: string) =>
+    post<{ status: string }>(`/drafts/${id}/approve`, { expected_content_sha256 }),
+  rejectDraft: (id: string, feedback: string, pii_spans?: PiiSpan[]) =>
+    post<void>(`/drafts/${id}/reject`, { feedback, pii_spans }),
   budget: () => call<BudgetItem[]>("/budget/status"),
 };
 

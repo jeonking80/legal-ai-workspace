@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BudgetGauges, BudgetWarning, HardStopModal } from "@/components/budget-gauge";
 import { DocumentViewer, type Highlight } from "@/components/document-viewer";
+import type { CitedSpan } from "@/components/draft-detail";
+import { DraftPanel } from "@/components/draft-panel";
 import { MaskableText } from "@/components/maskable-text";
 import { QaPanel } from "@/components/qa-panel";
 import { ReviewPanel, toDraft, type ReviewDraft } from "@/components/review-panel";
@@ -13,7 +15,6 @@ import {
   ApiError,
   messageOf,
   type BudgetReport,
-  type Citation,
   type DocumentDetail,
   type DocumentSummary,
   type User,
@@ -32,6 +33,7 @@ export function Workspace() {
   const [highlight, setHighlight] = useState<Highlight | null>(null);
   const [draft, setDraft] = useState<ReviewDraft | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [tab, setTab] = useState<"qa" | "draft">("qa");
   const [error, setError] = useState("");
   const [gauges, setGauges] = useState<Gauge[]>([]);
   const [stop, setStop] = useState<{ report: BudgetReport | null } | null>(null);
@@ -126,7 +128,7 @@ export function Workspace() {
     }
   }
 
-  function cite(citation: Citation) {
+  function cite(citation: CitedSpan) {
     const mark = { documentId: citation.document_id, start: citation.char_start, end: citation.char_end };
     if (doc?.id === citation.document_id) {
       opening.current = doc.id;
@@ -202,9 +204,17 @@ export function Workspace() {
             onOpen={open}
           />
           <DocumentList
-            title="공개 자료"
+            title="법령·계약서"
             empty="운영자가 자료를 등록해야 합니다"
-            documents={documents.filter((d) => d.is_public_corpus)}
+            documents={documents.filter((d) => d.is_public_corpus && d.doc_type !== "precedent")}
+            current={draft ? "" : (doc?.id ?? "")}
+            disabled={!!draft}
+            onOpen={open}
+          />
+          <DocumentList
+            title="판례"
+            empty="등록된 판례가 없습니다"
+            documents={documents.filter((d) => d.is_public_corpus && d.doc_type === "precedent")}
             current={draft ? "" : (doc?.id ?? "")}
             disabled={!!draft}
             onOpen={open}
@@ -250,16 +260,49 @@ export function Workspace() {
                 onCancel={() => setDraft(null)}
               />
             )}
-            {canWork ? (
-              // 검수하는 동안에도 앞선 답변을 잃지 않게 감추기만 한다.
-              <div hidden={!!draft}>
-                <QaPanel documents={documents} onCite={cite} onSpent={refreshBudget} onError={handle} />
+            {/* 검수하거나 탭을 옮겨도 앞선 답변과 작성 중인 초안을 잃지 않게 감추기만 한다. */}
+            <div hidden={!!draft}>
+              <div role="tablist" aria-label="작업 종류" className="flex border-b border-line bg-paper px-5">
+                {(
+                  [
+                    ["qa", "질문"],
+                    ["draft", "서면 초안"],
+                  ] as const
+                ).map(([value, name]) => (
+                  <button
+                    key={value}
+                    id={`tab-${value}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === value}
+                    aria-controls={`panel-${value}`}
+                    onClick={() => setTab(value)}
+                    className="border-b-2 border-transparent px-3 py-2.5 text-sm font-semibold text-mute aria-selected:border-act aria-selected:text-act"
+                  >
+                    {name}
+                  </button>
+                ))}
               </div>
-            ) : (
-              <p className="p-5 text-sm text-mute">
-                관리자는 문서를 열람할 수 있고 질문은 할 수 없습니다. 다른 사람이 올린 문서를 열면 감사 기록이 남습니다.
-              </p>
-            )}
+              <div id="panel-qa" role="tabpanel" aria-labelledby="tab-qa" hidden={tab !== "qa"}>
+                {canWork ? (
+                  <QaPanel documents={documents} onCite={cite} onSpent={refreshBudget} onError={handle} />
+                ) : (
+                  <p className="p-5 text-sm text-mute">
+                    관리자는 문서를 열람할 수 있고 질문은 할 수 없습니다. 다른 사람이 올린 문서를 열면 감사 기록이 남습니다.
+                  </p>
+                )}
+              </div>
+              <div id="panel-draft" role="tabpanel" aria-labelledby="tab-draft" hidden={tab !== "draft"}>
+                <DraftPanel
+                  user={user}
+                  documents={documents}
+                  onCite={cite}
+                  onOpenDocument={open}
+                  onSpent={refreshBudget}
+                  onError={handle}
+                />
+              </div>
+            </div>
           </section>
         </main>
       </div>

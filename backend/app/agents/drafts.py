@@ -169,6 +169,7 @@ class DraftService:
         query = select(
             DraftRun.id,
             DraftRun.doc_type,
+            DraftRun.final_draft_json["title"].astext.label("title"),
             DraftRun.status,
             DraftRun.author_id,
             DraftRun.reviewer_id,

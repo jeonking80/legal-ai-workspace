@@ -1,9 +1,8 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
-import { MaskList } from "@/components/mask-list";
-import { MaskableText } from "@/components/maskable-text";
-import { Button, Modal, Notice } from "@/components/ui";
+import { PiiCheckModal, type PiiCheck } from "@/components/pii-check";
+import { Button, Notice } from "@/components/ui";
 import { api, ApiError, messageOf, type Citation, type DocumentSummary, type QaResult } from "@/lib/api";
 import { unitLabel } from "@/lib/citation";
 import { codePointLength, OffsetMap } from "@/lib/offsets";
@@ -28,11 +27,6 @@ const ABSTAIN: Record<string, string> = {
   MODEL_ABSTAINED: "자료만으로는 결론을 내기 어렵습니다.",
 };
 
-interface Check {
-  question: string;
-  spans: PiiSpan[];
-}
-
 export function QaPanel({
   documents,
   onCite,
@@ -47,7 +41,7 @@ export function QaPanel({
   const [question, setQuestion] = useState("");
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [results, setResults] = useState<QaResult[]>([]);
-  const [check, setCheck] = useState<Check | null>(null);
+  const [check, setCheck] = useState<PiiCheck | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [cited, setCited] = useState("");
@@ -91,11 +85,11 @@ export function QaPanel({
       const found = await api.checkPii(question);
       if (found.spans.length === 0) return ask(found.question);
       const map = new OffsetMap(found.question);
-      setCheck({ question: found.question, spans: found.spans.map((s) => map.rangeToUtf16(s)) });
+      setCheck({ text: found.question, spans: found.spans.map((s) => map.rangeToUtf16(s)) });
     });
   }
 
-  function confirmed({ question: text, spans }: Check) {
+  function confirmed({ text, spans }: PiiCheck) {
     const map = new OffsetMap(text);
     void guarded(async () => {
       try {
@@ -189,34 +183,17 @@ export function QaPanel({
       )}
 
       {check && (
-        <Modal title="질문에 개인정보가 있습니다" onClose={() => !busy && setCheck(null)}>
-          <p className="mt-2 text-sm text-mute">검게 표시한 부분을 가명으로 바꾸어 질문합니다. 빠진 곳은 끌어서 선택하세요.</p>
-          <MaskableText
-            text={check.question}
-            spans={check.spans}
-            onChange={(spans) => setCheck({ ...check, spans })}
-            label="질문에서 가릴 부분 선택"
-            className="mt-3 rounded-md border border-line p-3 leading-relaxed"
-          />
-          <MaskList
-            text={check.question}
-            spans={check.spans}
-            onChange={(spans) => setCheck({ ...check, spans })}
-          />
-          {error && (
-            <div className="mt-3">
-              <Notice tone="stop">{error}</Notice>
-            </div>
-          )}
-          <div className="mt-5 flex justify-end gap-2">
-            <Button variant="plain" disabled={busy} onClick={() => setCheck(null)}>
-              질문 고치기
-            </Button>
-            <Button disabled={busy} onClick={() => confirmed(check)}>
-              {busy ? "근거를 찾는 중" : check.spans.length > 0 ? "가리고 질문하기" : "가리지 않고 질문하기"}
-            </Button>
-          </div>
-        </Modal>
+        <PiiCheckModal
+          noun="질문"
+          action="질문하기"
+          check={check}
+          error={error}
+          busy={busy}
+          busyLabel="근거를 찾는 중"
+          onChange={setCheck}
+          onConfirm={confirmed}
+          onClose={() => setCheck(null)}
+        />
       )}
     </div>
   );

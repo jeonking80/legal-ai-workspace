@@ -19,12 +19,42 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 BACKEND = Path(__file__).resolve().parents[1]
 PASSWORD = "e2e-only-password"
-ACCOUNTS = {"worker": "practitioner", "admin": "admin"}
+ACCOUNTS = {"worker": "practitioner", "reviewer": "reviewer", "admin": "admin"}
+
+
+def draft_step(prompt: str) -> dict[str, Any]:
+    """초안 단계별 답. 첫 초안에는 확인이 필요한 문단이 있고, 반려 뒤에는 고쳐 쓴다."""
+    from tests.test_draft_workflow import ISSUES, STRUCTURED, cite, draft_of, paragraph
+
+    if "<pairs>" in prompt:
+        pairs = prompt.split('"n": ')[1:]
+        return {
+            "results": [
+                {"n": int(p.split(",")[0]), "verdict": "CONTRADICTED", "reason": "구절은 5%입니다."}
+                if "10분의 1" in p
+                else {"n": int(p.split(",")[0]), "verdict": "SUPPORTED", "reason": "일치합니다."}
+                for p in pairs
+            ]
+        }
+    if "<issues>" not in prompt:
+        return ISSUES if "<sources>" in prompt else STRUCTURED
+    limit = cite(prompt, "20분의 1의 금액을 초과하지 못한다")
+    rate = "20분의 1" if "<reviewer_feedback>" in prompt else "10분의 1"
+    landlord = "[케이스:임대인1]" if "[케이스:임대인1]" in prompt else "임대인"
+    return draft_of(
+        paragraph(f"{landlord}은 약정한 금액의 {rate}까지만 올릴 수 있습니다.", limit),
+        paragraph(
+            "보증금은 두 배로 올려도 됩니다.", {**limit, "quoted_span": "지어낸 구절은 화면에"}
+        ),
+        paragraph("7일 안에 답하여 주시기 바랍니다."),
+    )
 
 
 def respond(prompt: str) -> dict[str, Any]:
     from tests.test_api import quote
 
+    if "<question>" not in prompt:
+        return draft_step(prompt)
     question = prompt.rsplit("<question>", 1)[1]
     if "예치" in question:
         return {
