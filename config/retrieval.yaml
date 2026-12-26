@@ -1,6 +1,6 @@
 # 검색 설정. 임계치는 evals/dev_tuning_10.json 과 짧은 질문 목록(tests/test_retrieval.py)으로만 조정한다
 # (시나리오 A 50문항으로 조정 금지).
-version: "1"
+version: "2"
 embedding:
   repo: intfloat/multilingual-e5-small
   revision: 614241f622f53c4eeff9890bdc4f31cfecc418b3
@@ -13,6 +13,11 @@ embedding:
 top_k: 20
 rrf_k: 60
 context_chunks: 8
+# 판례는 법령·계약서 자리(context_chunks)와 따로 덧붙인다. 한데 섞으면 조문이 밀려난다
+# (evals/retrieval_dev.json Recall@8 이 0.83 으로 떨어졌다).
+# 법령·계약서 1위와의 유사도 차이가 margin 안일 때만 관련 있다고 본다.
+precedent_chunks: 2
+precedent_margin: 0.02
 # 둘 다 미만이면 LLM 을 부르지 않고 보류한다. 짧은 질문은 점수가 낮으므로 확실히 무관한 것만 거르고,
 # 애매한 질문의 보류는 LLM 지시와 인용 검증이 맡는다.
 min_cosine: 0.815

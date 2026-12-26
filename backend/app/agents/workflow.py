@@ -56,6 +56,7 @@ MAX_CALLS = 6  # 한 번의 작성(또는 수정)에서 부르는 LLM 횟수
 _LLM_STEPS = 4
 MAX_QUERIES = 4
 MAX_SOURCES = 10
+MAX_PRECEDENTS = 3  # 조문 자리를 빼앗지 않게 따로 센다
 EDIT, REVISE = "USER_EDITING", "AI_REVISION"
 _S = DraftStatus
 
@@ -285,6 +286,7 @@ class DraftWorkflowEngine:
         queries = queries[:MAX_QUERIES] or [searchable(facts.dispute)[:300]]
         documents = [uuid.UUID(d) for d in run.row.attached_doc_ids]
         scores: dict[uuid.UUID, float] = {}
+        precedents: set[uuid.UUID] = set()
         confident = False
         for query in queries:
             encoded = await asyncio.to_thread(self._retriever.encode, query)
@@ -293,13 +295,16 @@ class DraftWorkflowEngine:
             if not self._retriever.is_confident(found):
                 continue
             confident = True
+            precedents |= {c.chunk_id for c in found.chunks if c.is_precedent}
             for rank, chunk in enumerate(found.chunks, 1):
                 scores[chunk.chunk_id] = scores.get(chunk.chunk_id, 0.0) + 1 / (
                     self._retriever.config.rrf_k + rank
                 )
         if not confident:
             raise DraftStepError("LOW_RETRIEVAL_CONFIDENCE", "관련 자료를 찾지 못했습니다")
-        top = sorted(scores, key=lambda c: (-scores[c], str(c)))[:MAX_SOURCES]
+        ranked = sorted(scores, key=lambda c: (-scores[c], str(c)))
+        top = [c for c in ranked if c not in precedents][:MAX_SOURCES]
+        top += [c for c in ranked if c in precedents][:MAX_PRECEDENTS]
         return _Outcome({"chunk_ids": [str(c) for c in top]}, input={"queries": queries})
 
     async def _list_issues(self, run: _Run) -> _Outcome:

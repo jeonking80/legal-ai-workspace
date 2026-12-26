@@ -9,7 +9,7 @@ export interface User {
 }
 export interface DocumentSummary {
   id: string;
-  doc_type: "statute" | "contract" | "case_doc";
+  doc_type: "statute" | "contract" | "precedent" | "case_doc";
   title: string;
   effective_date: string | null;
   version: string;

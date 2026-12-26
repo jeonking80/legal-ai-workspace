@@ -22,7 +22,7 @@ from app.retrieval.indexer import CorpusLaws, Indexer, insert_index
 class ManifestEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
     doc_key: str
-    doc_type: Literal["statute", "contract"]
+    doc_type: Literal["statute", "contract", "precedent"]
     title: str
     source: str
     effective_date: date
@@ -33,6 +33,8 @@ class ManifestEntry(BaseModel):
 
     @property
     def id_prefix(self) -> str:
+        if self.doc_type == "precedent":  # doc_key 가 `대법원:2022다279795` 이다
+            return f"precedent:{self.doc_key}"
         return f"{self.doc_type}:{self.doc_key}:{self.effective_date}"
 
 

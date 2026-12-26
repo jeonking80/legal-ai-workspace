@@ -229,3 +229,61 @@ def test_halfwidth_brackets_name_a_law() -> None:
     refs = chunk_document(text, "contract", "c", {"주택임대차보호법": "act"}).chunks[0]
     assert refs.cross_references[0]["ref"] == "「주택임대차보호법」 제6조의3"
     assert refs.cross_references[0]["in_corpus"] is True
+
+
+# ── 판례 ─────────────────────────────────────────────────────────────────────
+
+PRECEDENT = """건물인도 [대법원 2023. 1. 2. 선고 2022다1 판결]
+【판시사항】
+[1] 갱신요구의 취지
+[2] 증명책임의 소재(=임대인)
+【판결요지】
+[1] 주택임대차보호법 제6조의3 제1항은 임차인을 보호한다.
+[2] 증명책임은 임대인에게 있다.
+"""
+
+
+def test_each_ruling_is_a_chunk_with_its_own_issue() -> None:
+    doc = chunk_document(
+        PRECEDENT,
+        "precedent",
+        "precedent:대법원:2022다1",
+        {"주택임대차보호법": "act"},
+        {"act": {"제6조의3"}},
+    )
+    assert [c.unit_ids for c in doc.chunks] == [
+        (f"precedent:대법원:2022다1:판시사항{n}", f"precedent:대법원:2022다1:판결요지{n}")
+        for n in (1, 2)
+    ]
+    first, second = doc.chunks
+    assert second.content.splitlines() == [
+        "건물인도 [대법원 2023. 1. 2. 선고 2022다1 판결]",
+        "【판시사항】",
+        "[2] 증명책임의 소재(=임대인)",
+        "【판결요지】",
+        "[2] 증명책임은 임대인에게 있다.",
+    ]
+    assert first.cross_references[0]["in_corpus"] is True
+    for unit in doc.units:
+        assert PRECEDENT[unit.char_start : unit.char_end] == unit.content
+
+
+def test_ruling_without_numbers_is_one_chunk() -> None:
+    text = "사건 [대법원 판결]\n【판시사항】\n쟁점(적극)\n【판결요지】\n그렇다.\n이유는 이렇다.\n"
+    (chunk,) = chunk_document(text, "precedent", "p:c:1").chunks
+    assert chunk.unit_ids == ("p:c:1:판시사항", "p:c:1:판결요지")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("[2] 증명책임은", "[반대의견] 증명책임은"),
+        ("[2] 증명책임은", "[3] 증명책임은"),
+        ("[2] 증명책임의 소재(=임대인)\n", ""),
+        ("【판결요지】\n", ""),
+    ],
+)
+def test_ambiguous_precedent_is_refused(old: str, new: str) -> None:
+    assert old in PRECEDENT
+    with pytest.raises(LegalStructureError):
+        chunk_document(PRECEDENT.replace(old, new), "precedent", "p:c:1")

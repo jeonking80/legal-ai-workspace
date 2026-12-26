@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from app.core.errors import AppError
 
-DocType = Literal["statute", "contract", "case_doc"]
+DocType = Literal["statute", "contract", "precedent", "case_doc"]
 
 MAX_ARTICLE_CHARS = 1_200
 _CASE_MIN, _CASE_MAX, _CASE_OVERLAP = 500, 800, 100
@@ -490,6 +490,66 @@ def _overlap(text: str, unit: CitationUnit, start: int, end: int) -> int:
     return len(re.sub(r"\s", "", text[max(start, unit.char_start) : min(end, unit.char_end)]))
 
 
+_HOLDINGS = re.compile(
+    r"\A(?P<meta>\S[^\n]*)\n【판시사항】\n(?P<issues>.+?)\n【판결요지】\n(?P<rulings>.+?)\s*\Z",
+    re.DOTALL,
+)
+_HOLDING_MARK = re.compile(r"^(?:\[(\d+)\]|([가나다라마바사아자차])\.)(?=\s)", re.MULTILINE)
+_OPINION = re.compile(r"(?:다수|별개|반대|보충)의견")
+
+
+def _holdings(text: str, label: str, start: int, end: int) -> dict[int, _Part]:
+    """`[1]`·`가.` 로 나뉜 항목. 나뉘지 않았으면 0 번 하나."""
+    parts: list[_Part] = []
+    for m in _HOLDING_MARK.finditer(text, start, end):
+        number = int(m[1]) if m[1] else "가나다라마바사아자차".index(m[2]) + 1
+        if number != len(parts) + 1:
+            raise LegalStructureError(f"{label} 번호가 이어지지 않습니다: {m[0].strip()}")
+        parts.append(_Part(f"{label}{number}", m.start()))
+    if not parts:
+        return {0: _Part(label, start, end)}
+    if text[start : parts[0].start].strip():
+        raise LegalStructureError(f"{label} 첫 번호 앞에 글이 있습니다")
+    return dict(enumerate(_close(text, parts, end), 1))
+
+
+def _precedent(
+    text: str,
+    id_prefix: str,
+    known_laws: Mapping[str, str],
+    law_articles: Mapping[str, Collection[str]],
+) -> ChunkedDocument:
+    """판결요지 항목마다 한 청크. 사건 표시와 같은 번호의 판시사항을 앞에 붙인다."""
+    m = _HOLDINGS.match(text)
+    if m is None:
+        raise LegalStructureError("판시사항과 판결요지를 찾지 못했습니다")
+    if _OPINION.search(text):
+        # 반대의견이 판례의 법리로 인용되면 결론이 뒤집힌다.
+        raise LegalStructureError("의견이 나뉜 판결요지는 싣지 않습니다")
+    issues = _holdings(text, "판시사항", *m.span("issues"))
+    rulings = _holdings(text, "판결요지", *m.span("rulings"))
+    if issues.keys() != rulings.keys():
+        raise LegalStructureError("판시사항과 판결요지의 번호가 다릅니다")
+    units: list[CitationUnit] = []
+    chunks: list[Chunk] = []
+    for number, ruling in rulings.items():
+        issue = issues[number]
+        pair = [_unit(text, id_prefix, p.number, p.start, p.end) for p in (issue, ruling)]
+        units += pair
+        chunks.append(
+            Chunk(
+                f"{m['meta']}\n【판시사항】\n{pair[0].content}\n【판결요지】\n{pair[1].content}",
+                ruling.number,
+                ruling.start,
+                ruling.end,
+                tuple(u.canonical_id for u in pair),
+                False,
+                _cross_references(text, ruling.start, ruling.end, "", (), known_laws, law_articles),
+            )
+        )
+    return ChunkedDocument(units, chunks)
+
+
 def chunk_document(
     text: str,
     doc_type: DocType,
@@ -497,11 +557,14 @@ def chunk_document(
     known_laws: Mapping[str, str] | None = None,
     law_articles: Mapping[str, Collection[str]] | None = None,
 ) -> ChunkedDocument:
-    """id_prefix 예: `statute:{doc_key}:{시행일}`, `contract:{doc_id}:v1`, `case_doc:{doc_id}:v1`.
+    """id_prefix 예: `statute:{doc_key}:{시행일}`, `contract:{doc_id}:v1`, `case_doc:{doc_id}:v1`,
+    `precedent:{법원}:{사건번호}`.
 
     known_laws: 코퍼스에 있는 법령명 → doc_key.
     law_articles: doc_key → 실제로 실린 조 번호. 발췌본에 없는 조를 `있음`으로 적지 않는다.
     """
     if doc_type == "case_doc":
         return _paragraph_windows(text, id_prefix, "p")
+    if doc_type == "precedent":
+        return _precedent(text, id_prefix, known_laws or {}, law_articles or {})
     return _structured(text, doc_type, id_prefix, known_laws or {}, law_articles or {})

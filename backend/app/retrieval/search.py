@@ -6,9 +6,10 @@ RRF 점수는 순위에만 쓴다. 보류 판단은 max_cosine 과 keyword_cover
 from __future__ import annotations
 
 import math
+import re
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import ColumnElement, and_, func, or_, select, true
@@ -26,7 +27,9 @@ from app.retrieval.config import RetrievalConfig
 from app.retrieval.embedding import EmbeddingProvider
 from app.retrieval.keywords import KeywordTokenizer
 
-CURRENT_PHASE = 1
+CURRENT_PHASE = 2
+# 질문에 적은 사건번호(`2022다279795`)
+_CASE_NO = re.compile(r"(?<!\d)\d{2,4}[가-힣]{1,3}\d{1,7}(?!\d)")
 _K1, _B = 1.2, 0.75  # BM25 표준값
 
 
@@ -40,11 +43,13 @@ class RetrievedChunk:
     content: str
     cross_references: list[dict[str, Any]]
     units: list[UnitRef]
+    is_precedent: bool = False
 
 
 @dataclass(frozen=True)
 class RetrievalResult:
-    chunks: list[RetrievedChunk]
+    chunks: list[RetrievedChunk]  # 법령·계약서·올린 문서 다음에 판례
+    # 보류 판단용. 판례는 뺀 값이다.
     max_cosine: float
     keyword_coverage: float  # 질의 낱말 중 한 청크에 함께 나온 비율의 최댓값
 
@@ -54,6 +59,7 @@ class EncodedQuery:
     vector: list[float]
     # 질의 낱말마다 {낱말, 대응하는 법령 용어…}
     token_groups: list[set[str]]
+    case_numbers: list[str] = field(default_factory=list)
 
     @property
     def tokens(self) -> list[str]:
@@ -79,7 +85,9 @@ class HybridRetriever:
         phrases = [k for k in self._phrases if k in query and k not in tokens]
         groups += [set(self._terms[k]) for k in phrases]
         terms = dict.fromkeys(w for t in [*tokens, *phrases] for w in self._terms.get(t, []))
-        return EncodedQuery(self._embedder.embed_query(" ".join([query, *terms])), groups)
+        return EncodedQuery(
+            self._embedder.embed_query(" ".join([query, *terms])), groups, _CASE_NO.findall(query)
+        )
 
     def is_confident(self, result: RetrievalResult) -> bool:
         """False 면 LLM 을 부르지 않고 보류한다. 두 신호가 모두 낮을 때만 막는다."""
@@ -96,11 +104,12 @@ class HybridRetriever:
         if not query.token_groups:  # `???`처럼 뜻 있는 낱말이 없으면 유사도도 의미가 없다
             return RetrievalResult([], 0.0, 0.0)
         cfg = self.config
-        scope = and_(
+        current = and_(
             Document.superseded_at.is_(None),
             Document.phase <= CURRENT_PHASE,
             or_(Document.is_public_corpus, Document.id.in_(private_ids)),
         )
+        scope = and_(current, Document.doc_type != "precedent")
         by_vector = await self._vector_ranking(conn, query, scope)
         by_keyword = await self._keyword_ranking(conn, query, scope)
         scores: dict[uuid.UUID, float] = {}
@@ -109,7 +118,26 @@ class HybridRetriever:
                 scores[chunk_id] = scores.get(chunk_id, 0.0) + 1 / (cfg.rrf_k + rank)
         top = sorted(scores, key=lambda c: (-scores[c], str(c)))[: cfg.context_chunks]
         chunks, coverage = await self._load(conn, top, query.token_groups)
-        return RetrievalResult(chunks, by_vector[0][1] if by_vector else 0.0, coverage)
+        best = by_vector[0][1] if by_vector else 0.0
+        precedents = await self._precedents(
+            conn, query, and_(current, Document.doc_type == "precedent"), best
+        )
+        found, _ = await self._load(conn, precedents, [])
+        return RetrievalResult(chunks + found, best, coverage)
+
+    async def _precedents(
+        self, conn: AsyncConnection, query: EncodedQuery, scope: ColumnElement[bool], best: float
+    ) -> list[uuid.UUID]:
+        """질문에 사건번호가 있으면 그 판례부터, 다음은 법령만큼 질문과 가까운 것."""
+        ranked = await self._vector_ranking(conn, query, scope)
+        named: list[uuid.UUID] = []
+        if query.case_numbers:
+            wanted = [Document.doc_key.op("~")(f"[:,]{n}(,|$)") for n in query.case_numbers]
+            rows = await self._vector_ranking(conn, query, and_(scope, or_(*wanted)))
+            named = [chunk_id for chunk_id, _ in rows]
+        floor = max(best - self.config.precedent_margin, self.config.min_cosine)
+        close = [c for c, cosine in ranked if cosine >= floor]
+        return list(dict.fromkeys([*named, *close]))[: self.config.precedent_chunks]
 
     async def _vector_ranking(
         self, conn: AsyncConnection, query: EncodedQuery, scope: ColumnElement[bool]
@@ -185,6 +213,7 @@ class HybridRetriever:
                 Document.title,
                 Document.version,
                 Document.is_public_corpus,
+                Document.doc_type,
             )
             .join(Document, Document.id == DocumentChunk.document_id)
             .where(DocumentChunk.id.in_(ids))
@@ -227,6 +256,7 @@ class HybridRetriever:
                 content=found[i].content,
                 cross_references=found[i].cross_references,
                 units=units[i],
+                is_precedent=found[i].doc_type == "precedent",
             )
             for i in ids
         ], coverage

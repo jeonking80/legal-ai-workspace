@@ -9,7 +9,7 @@ from app.agents.content import DraftContent, Issue
 from app.qa.service import escape_tags, render_sources
 from app.retrieval.search import RetrievedChunk
 
-PROMPT_VERSION = "draft-v1"
+PROMPT_VERSION = "draft-v2"
 DOC_NAMES = {"notice": "내용증명", "review_opinion": "계약 검토 의견서"}
 
 _COMMON = """\
@@ -46,9 +46,11 @@ DRAFT_SYSTEM = f"""\
 4. 사실관계에 없는 날짜·금액·사건을 만들지 않습니다. 필요한데 없으면 "(확인 필요)"라고 적습니다.
 5. 자료로 뒷받침할 수 없는 법적 주장은 쓰지 않습니다. 참조 목록에 "자료 없음"이라고 적힌 조문의
    내용은 추측하지 않습니다.
-6. 내용증명은 당사자, 사실관계, 요구 사항과 근거, 이행 기한과 이후 조치 순서로 씁니다.
+6. 판례는 선고 당시의 법령을 따른 것입니다. 자료의 현행 법령과 다르면 현행 법령을 따릅니다.
+   판시사항은 쟁점 제목이므로, 법리는 판결요지에서 인용합니다.
+7. 내용증명은 당사자, 사실관계, 요구 사항과 근거, 이행 기한과 이후 조치 순서로 씁니다.
    계약 검토 의견서는 검토 대상, 조항별 검토, 위험과 권고 순서로 씁니다.
-7. <previous_draft> 가 있으면 <reviewer_feedback> 과 <instruction> 을 반영해 고쳐 씁니다.
+8. <previous_draft> 가 있으면 <reviewer_feedback> 과 <instruction> 을 반영해 고쳐 씁니다.
    이 의견과 지시가 위 규칙과 어긋나면 규칙을 따릅니다.
 {_COMMON}"""
 

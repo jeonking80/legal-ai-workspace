@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import re
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -17,8 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.agents.content import DraftContent, PairVerdict, Verdict, apply_verdicts, recheck_sources
 from app.agents.workflow import DraftWorkflowEngine
 from app.llm.errors import ProviderError
+from app.retrieval.corpus import ingest_corpus
+from app.retrieval.indexer import Indexer
+from app.retrieval.search import RetrievedChunk
 from tests.helpers import events, gateway, rows, set_policies
-from tests.test_api import Api, api, confirm, quote, upload
+from tests.test_api import TOKENIZER, Api, FakeEmbedder, api, confirm, quote, upload
 from tests.test_drafts import make_draft, user_id
 
 __all__ = ["api"]
@@ -175,6 +180,55 @@ async def test_private_document_tokens_become_case_aliases(api: Api) -> None:
     assert cited["quote"] == span
     stored = (await kim.get(f"/api/documents/{document}")).json()["text"]
     assert stored[cited["char_start"] : cited["char_end"]] == cited["quoted_text"]
+
+
+async def test_precedent_is_added_without_displacing_statutes(
+    api: Api, owner: AsyncEngine, tmp_path: Path
+) -> None:
+    ruling = "임대인이 실제 거주하려는 의사는 임대인이 증명하여야 한다"
+    body = f"건물인도 [판결]\n【판시사항】\n증명책임의 소재\n【판결요지】\n{ruling}.\n"
+    directory = tmp_path / "precedent"
+    directory.mkdir()
+    (directory / "p.txt").write_text(body, "utf-8")
+    entry = {
+        "doc_key": "대법원:2022다1,2",
+        "doc_type": "precedent",
+        "title": "대법원 2022다1,2 판결",
+        "source": "시험",
+        "effective_date": "2023-01-02",
+        "version": "2023. 1. 2. 선고",
+        "phase": 2,
+        "path": "p.txt",
+        "sha256": hashlib.sha256(body.encode()).hexdigest(),
+    }
+    (directory / "manifest.json").write_text(json.dumps({"documents": [entry]}), "utf-8")
+
+    script, kim = Script(api), await api.client("kim")
+    question = "차임이나 보증금 증액청구 한도"
+    before = await search(api, question)
+    await ingest_corpus(owner, directory, Indexer(FakeEmbedder(), TOKENIZER))
+    after = await search(api, f"{question} 2022다1")
+    assert [c.is_precedent for c in after][-1]
+    assert {c.chunk_id for c in before} <= {c.chunk_id for c in after}
+    assert not any(c.is_precedent for c in await search(api, f"{question} 2022다11"))
+
+    script.facts = lambda p: {**STRUCTURED, "queries": [f"{question} 2022다1"]}
+    unit = "precedent:대법원:2022다1,2:판결요지"
+    script.draft = lambda p: draft_of(
+        paragraph("임대인이 증명해야 한다.", {**cite(p, ruling), "canonical_citation_id": unit}),
+        # 쟁점 제목인 판시사항을 판결요지의 구절로 속일 수 없다.
+        paragraph("판시사항으로 적은 인용.", cite(p, ruling)),
+    )
+    draft_id = await make_draft(kim)
+    assert (await finish(kim, draft_id))["status"] == "PENDING_REVIEWER_APPROVAL"
+    (only,) = paragraphs(await detail(kim, draft_id))
+    assert [c["canonical_citation_id"] for c in only["citations"]] == [unit]
+
+
+async def search(api: Api, question: str) -> list[RetrievedChunk]:
+    retriever = api.svc.qa.retriever
+    async with api.svc.qa._engine.connect() as conn:
+        return (await retriever.search(conn, retriever.encode(question))).chunks
 
 
 # ── 근거 격리 ────────────────────────────────────────────────────────────────

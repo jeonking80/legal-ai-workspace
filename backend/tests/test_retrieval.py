@@ -46,6 +46,14 @@ SHORT_QUESTIONS = (
     "집주인이 바뀌었어요",
     "이중계약 당했어요",
 )
+PRECEDENT_QUESTIONS = {
+    "실거주 이유로 갱신 거절하면 누가 증명해야 하나요?": "2022다279795",
+    "임차권등기 말소와 보증금 반환은 동시이행인가요?": "2005다4529",
+    "보증금 반환채권도 소멸시효가 지나나요?": "2016다244224",
+    "가족 주민등록만 남겨두고 나만 전출하면 대항력이 유지되나요?": "95다30338",
+    "갱신 요구 후 새 계약기간 시작 전에 해지 통지하면 언제 끝나나요?": "2023다258672",
+    "대법원 2001다14733 판결의 내용을 알려 주세요": "2001다14733",
+}
 UNRELATED_QUESTIONS = ("오늘 서울 날씨 어때요?", "김치찌개 끓이는 법 알려줘", "영화 추천해줘")
 
 
@@ -121,6 +129,19 @@ async def test_recall_gate(e5: E5Embedding, owner: AsyncEngine, runtime: AsyncEn
         for question in UNRELATED_QUESTIONS:
             found = await retriever.search(conn, retriever.encode(question))
             assert not retriever.is_confident(found), question
+            assert not any(c.is_precedent for c in found.chunks), question
+        for question, case_no in PRECEDENT_QUESTIONS.items():
+            found = await retriever.search(conn, retriever.encode(question))
+            extra = [c for c in found.chunks if c.is_precedent]
+            assert any(case_no in c.title for c in extra), question
+            # 판례는 덧붙을 뿐 조문 자리를 빼앗지 않는다.
+            assert len(found.chunks) - len(extra) == CONFIG.context_chunks
+            assert len(extra) <= CONFIG.precedent_chunks
+        # 답이 법령에만 있는 질문에는 붙지 않는다.
+        found = await retriever.search(
+            conn, retriever.encode("분쟁조정위원회는 어떤 분쟁을 조정하나요?")
+        )
+        assert not any(c.is_precedent for c in found.chunks)
 
 
 def test_every_legal_term_reaches_the_index() -> None:
