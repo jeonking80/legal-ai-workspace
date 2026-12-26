@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { EvalRun, Metric } from "./api.ts";
-import { comparable, delta, inOrder, percent } from "./evals.ts";
+import { comparable, delta, inOrder, percent, sideText } from "./evals.ts";
 
 const metric = (passed: number, total: number) =>
   ({ passed, total, rate: total ? passed / total : null }) as Metric;
@@ -32,4 +32,13 @@ test("같은 문항을 끝까지 돌린 실행끼리만 견준다", () => {
 test("먼저 돌린 실행이 기준이 된다", () => {
   const [old, recent] = [run({ created_at: "2026-01-01" }), run({ created_at: "2026-02-01" })];
   assert.deepEqual(inOrder(recent, old), [old, recent]);
+  // 초 아래 자리가 없는 시각은 글자로 견주면 순서가 뒤집힌다.
+  const [whole, later] = [run({ created_at: "2026-01-01T00:00:00Z" }), run({ created_at: "2026-01-01T00:00:00.5Z" })];
+  assert.deepEqual(inOrder(later, whole), [whole, later]);
+});
+
+test("판정이 남은 초안을 실패로 보이게 하지 않는다", () => {
+  assert.equal(sideText({ passed: 0, total: 1, pending: 1, score: 7 }), "판정 대기");
+  assert.equal(sideText({ passed: 0, total: 1, pending: 0, score: 9 }), "실패 9점");
+  assert.equal(sideText({ passed: 2, total: 3, pending: 0, score: null }), "2/3회 통과");
 });

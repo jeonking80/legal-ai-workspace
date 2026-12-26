@@ -355,7 +355,7 @@ stateDiagram-v2
 | `draft_runs` | `id (UUID PK)`, `author_id (FK users)`, `doc_type ('notice'|'review_opinion')`, `attached_doc_ids (JSONB)`, `facts_masked (TEXT)`, `entity_binding_json (JSONB — 전 가명 문서별 1:1 단사)`, `status (ENUM: INPUT_FACTS..APPROVED/REJECTED/USER_EDITING/PAUSED_BUDGET/FAILED)`, `resume_step (TEXT NULL)`, `verified_content_sha256 (CHAR(64) NULL)`, `reviewer_id (FK users NULL)`, `reviewer_feedback_masked (TEXT NULL)`, `final_draft_json (JSONB NULL)`, `approved_at`, `created_at`, `updated_at` |
 | `draft_steps` | `id (UUID PK)`, `draft_run_id (FK)`, `step_name`, `attempt_no`, `input_snapshot (JSONB)`, `output_snapshot (JSONB)`, `citation_report (JSONB)`, `created_at` |
 | `eval_datasets` | `id (UUID PK)`, `name`, `scenario ('DEV_TUNING'|'A'|'B'|'PII')`, `version`, `items_json (JSONB)`, `created_by (FK users)`, `updated_at` |
-| `prompt_search_configs` | `id (UUID PK)`, `version_tag (UNIQUE)`, `prompts_json (JSONB)`, `search_params_json (JSONB)`, `is_active (BOOL)`, `updated_by (FK users)`, `created_at` |
+| `prompt_search_configs` | `id (UUID PK)`, `version_tag (UNIQUE)`, `prompts_json (JSONB)`, `search_params_json (JSONB)`, `is_active (BOOL)`, `note`, `activated_at`, `created_by (FK users)`, `created_at` |
 | `eval_runs` | `id (UUID PK)`, `dataset_id (FK)`, `config_id (FK)`, `provider`, `model`, `repeat_count (INT)`, `cache_read_bypassed (BOOL)`, `metrics_json (JSONB — 비율+pass/total)`, `status`, `triggered_by (FK users)`, `created_at` |
 | `eval_run_items` | `id (UUID PK)`, `eval_run_id (FK)`, `item_id`, `repeat_idx (INT)`, `answer_json (JSONB)`, `auto_verdict ('pass'|'fail'|'abstain'|'needs_human_review')`, `citation_report (JSONB)`, `human_verdict (TEXT NULL)`, `error_tags (JSONB)`, `rubric_scores (JSONB NULL)`, `created_at` |
 | `budget_policies` | `id (UUID PK)`, `scope ('request'|'demo_temp'|'qa_single'|'draft_agent'|'eval_run'|'daily'|'monthly')`, `max_tokens (BIGINT NULL)`, `max_cost_usd (NUMERIC(10,4) NULL)`, `one_time_override_tokens (BIGINT DEFAULT 0)`, `hard_stop_locked (BOOL DEFAULT false)`, `locked_reason`, `calibration_status ('pending'|'calibrated')`, `updated_by`, `updated_at` |
@@ -396,10 +396,10 @@ stateDiagram-v2
 | P2 | `POST /api/drafts/{id}/edit` · `/revise` | 직접 수정(`USER_EDITING` → 재검증 강제) / AI 수정 요청(조건부 PII 검사) | 작성자 |
 | P2 | `POST /api/drafts/{id}/approve` · `/reject` | 최종 승인(3자 해시 검증, 자가 승인 `403`, 미배정 `409`) / 반려 | **배정된 `reviewer` 전용** |
 | P3 | `GET /api/evals/datasets` · `GET /api/evals/datasets/{name}` · `POST /api/evals/datasets/{name}/items/{item_id}/review` | 평가셋 조회, 정답지 검수 기록(감사 로그 필수). 문항은 `evals/*.json` 에서만 고친다 | 조회 전체 / 검수 **`reviewer`** |
-| P3 | `GET/POST/PUT /api/configs` | 프롬프트·검색 설정 버전 관리(감사 로그 필수) | 조회 전체 / 변경 **`reviewer`** |
+| P3 | `GET/POST /api/evals/configs` · `POST /api/evals/configs/{id}/activate` | 프롬프트·검색 설정 버전 저장과 운영 전환(감사 로그 필수). 저장한 버전은 고치지 못한다 | 조회 전체 / 변경 **`reviewer`** |
 | P3 | `GET /api/evals/runs` · `/runs/{id}` · `/runs/{id}/items/{item_id}` · `/runs/compare` | 평가 결과 조회, A/B 비교(문항·반복 횟수가 다르거나 끝나지 않은 실행은 `409`) | 조회 전체 |
 | P3 | `POST /api/evals/runs/{id}/items/{item_id}/judgment` | 사람 판정·루브릭 점수·오류 분류(감사 로그 필수) | **`reviewer`** |
-| P3 | `POST /api/evals/runs` | Eval 실행(모든 실호출 `eval_*` 응답 캐시 읽기 Bypass). 3-2 에서 만든다 | **`reviewer`** |
+| P3 | `POST /api/evals/estimate` · `POST /api/evals/runs` · `POST /api/evals/runs/{id}/estimate` · `/resume` · `/stop` | 최대 비용 계산, Eval 시작(`202`)·이어 하기·중지(모든 실호출 `eval_*` 응답 캐시 읽기 Bypass) | **`reviewer`** |
 | P3 | `GET /api/admin/audit-logs` | 감사 로그 필터·페이지네이션 조회 | **`admin`** |
 | P3 | `GET/PUT /api/admin/pii-rules` | PII 정규식·Allowlist 규칙 관리 | **`admin`** |
 | P3 | `PUT /api/admin/budget/policies` · `POST /api/admin/budget/unlock` | 상한 조정 및 해제(`new_limit` 또는 `one_time_override_tokens` 필수) | **`admin`** *(P1~2 CLI 대행)* |
@@ -526,7 +526,7 @@ stateDiagram-v2
 | 6.1 `document_chunks` | `chunk_index` 추가. |
 | 6.1 `embedding_cache` | 구현하지 않음(로컬 임베딩이라 비용이 없다). |
 | 6.1 접근 통제 | `app_runtime` 은 공개 코퍼스에 청크·인용 단위를 넣을 수 없다(RLS, 0004). 평가 테이블에는 권한이 없다(0005). |
-| 6.1 `eval_*` | `prompt_search_configs`·`config_id` 대신 `eval_runs.config_json` 에 프롬프트 해시·모델·검색 설정·자료 해시를 남긴다. `item_ids`, `purpose`, `llm_mode`, `stop_report` 추가. `rubric_scores` 는 Phase 2(0007)에 추가, `triggered_by`·`created_by` 는 이후 Phase 로 미룸. |
+| 6.1 `eval_*` | `prompt_search_configs`·`config_id` 대신 `eval_runs.config_json` 에 프롬프트 해시·모델·검색 설정·자료 해시를 남긴다. `item_ids`, `purpose`, `llm_mode`, `stop_report` 추가. `rubric_scores` 는 Phase 2(0007)에 추가, `prompt_search_configs`·`config_id`·`triggered_by` 는 0009 에서 추가(E절). |
 | 6.4 입력 한도 | 질문 600자, 문서 본문 20만 자, 질문당 내 문서 10개, 파일 20MB. 질문은 앞선 대화를 이어받지 않는다. |
 | 7.2 문항 스키마 | `expected_conclusion_polarity` 에 `not_applicable`(예/아니요가 아닌 질문, 극성 검사 생략) 추가. `expected_citation_ids` 의 배열 원소는 그중 하나만 인용하면 되는 대체 근거. `category`, `reference_answer`, `human_reviewed` 추가. |
 | 7.2 채점 | 필수 인용은 ID 문자열이 아니라 인용 구절이 기대한 단위 안에 있는지로 판정한다. 응답 잘림·형식·공급자 오류로 생긴 보류는 통과가 아니다. 모의 실행은 `abstain` 이며 측정값으로 쓰지 않는다. |
@@ -581,3 +581,9 @@ stateDiagram-v2
 | 6.2 감사 이벤트 | `EVAL_DATASET_REVIEWED` 추가. 화면의 판정은 `EVAL_HUMAN_VERDICT_RECORDED` 에 실제 검토자의 id 와 바꾸기 전후 값을 남긴다. CLI 판정은 지금처럼 `local_operator` 다. |
 | 6.4 비교 | 문항별로 통과 횟수를 먼저 보고, 같으면 루브릭 총점으로 좋아짐·나빠짐을 가린다. 어느 쪽이든 판정 대기가 있으면 `판정 대기` 로 따로 센다. 여러 번 돌린 실행은 모든 회차를 합친 건수로 비율을 낸다. |
 | 6.4 판정·검수 메모 | 저장 전에 개인정보를 검사한다. 이름처럼 보이는 말은 사람이 확인하면 저장되고, 번호 형식은 확인해도 막는다. |
+| 6.1 `prompt_search_configs` | 0009. 지시문의 업무 규칙과 검색 수치 다섯 개를 버전(`v1`, `v2`…)으로 둔다. 내용은 추가만 되고 `is_active`·`activated_at` 만 바뀐다. 고정 문구와 재검증 지시문은 코드(`app/aiconfig/templates.py`)에 있다. `v1` 은 이전 지시문과 글자까지 같다. 그 값은 `0009_first_config.json` 에 고정했다. |
+| 6.1 `config_id` | `eval_runs`·`draft_runs` 에 둔다. `NULL` 은 0009 이전의 기록이며 `v1` 로 잇는다. 질의응답은 `config_version` 에 `v1/qa-v2/retrieval-2` 처럼 남긴다. `eval_runs.triggered_by` 가 `NULL` 이면 명령줄에서 시작한 것이다. |
+| 6.1 `app_console` 권한(0009) | 평가 실행에 필요한 추가·진행 열 변경, 예산 예약과 원장 추가, 평가용 초안·문서 삭제. 예산 상한, 설정 내용, 사용자, 초안 승인 열은 바꾸지 못하고 평가 기록은 지우지 못한다. |
+| 6.1 행 보안(0009) | `documents`·`draft_runs`·`draft_steps` 에 켰다. `app_console` 은 공개 자료와 평가용 계정의 행만 보고, 공개 자료는 고치거나 지우지 못한다. `app_runtime` 은 평가용 계정의 행만 보지 못한다. 평가용 계정은 마이그레이션이 만들고 `eval_account_id()` 로 찾는다. |
+| 7.x 실행 | 전역·실행별 잠금을 한 연결이 쥐고 문항마다 그 연결을 확인한다. 잠금을 잃으면 상태를 건드리지 않고 멈춘다. 죽은 실행은 서버가 켜질 때나 다음 실행이 시작될 때 두 잠금을 얻은 뒤 `interrupted` 로 바꾸고, 열린 예약을 `expired_estimated` 로 적는다. 보고서에 추정분을 따로 보인다. |
+| 7.x 운영 전환 | 운영 버전과 달라진 부분에 따라 A·B 평가를 요구한다. 지금 평가셋 파일과 해시가 같은 실행만 인정한다. 한 번 운영한 버전은 평가 없이 되돌린다. |

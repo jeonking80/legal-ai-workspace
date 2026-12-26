@@ -101,6 +101,10 @@ class ConfigConsole:
             ]
         return {
             "max_stage_chars": MAX_STAGE_CHARS,
+            "limits": {
+                key: {"min": f["minimum"], "max": f["maximum"], "integer": f["type"] == "integer"}
+                for key, f in SearchEdit.model_json_schema()["properties"].items()
+            },
             "stages": [
                 {
                     "stage": stage,

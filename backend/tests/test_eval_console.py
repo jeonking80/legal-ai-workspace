@@ -294,6 +294,32 @@ async def test_unlike_runs_are_not_compared(api: Api, owner: AsyncEngine) -> Non
     assert res.status_code == 404
 
 
+async def test_missing_item_and_plain_number_in_note(api: Api, owner: AsyncEngine) -> None:  # noqa: F811
+    run_id = await seed(owner, {"n1": "needs_human_review"})
+    client = await api.client("rev")
+    url = f"/api/evals/runs/{run_id}/items"
+    res = await client.post(f"{url}/zz/judgment", json={"verdict": "pass"})
+    assert (res.status_code, res.json()["code"]) == (404, "EVAL_NOT_FOUND")
+    # 이름과 번호가 함께 있으면 확인을 묻지 않고 번호부터 고치게 한다.
+    note = "홍길동 010-1234-5678 확인"
+    res = await client.post(f"{url}/n1/judgment", json={"verdict": "pass", "note": note})
+    assert res.status_code == 422 and res.json()["code"] != "PII_CONFIRMATION_REQUIRED"
+
+
+async def test_comparison_tells_when_the_cache_was_used(api: Api, owner: AsyncEngine) -> None:  # noqa: F811
+    base, target = [await seed(owner, {"n1": "pass", "x1": "pass"}) for _ in range(2)]
+    async with owner.begin() as conn:
+        await conn.execute(
+            text("UPDATE eval_runs SET cache_read_bypassed = false WHERE id = :id"), {"id": base}
+        )
+    res = await (await api.client("kim")).get(
+        f"/api/evals/runs/compare?base={base}&target={target}"
+    )
+    assert res.json()["config_changes"] == [
+        {"key": "cache_read_bypassed", "base": False, "target": True}
+    ]
+
+
 def test_config_changes_cover_added_and_removed_settings() -> None:
     changes = config_changes({"a": {"x": 1}, "b": 1}, {"a": {"x": 1, "y": 2}})
     assert changes == [

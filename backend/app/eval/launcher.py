@@ -68,12 +68,14 @@ class EvalLauncher:
     # ── 비용 확인 ───────────────────────────────────────────────────────────
 
     async def estimate(self, name: str, config_id: uuid.UUID) -> dict[str, Any]:
+        self._require_live()
         runner, dataset = await self._dataset(name)
         async with self._engine.connect() as conn:
             config = await load_config(conn, config_id)
         return await _estimate(runner, dataset.items, config)
 
     async def estimate_resume(self, run_id: uuid.UUID) -> dict[str, Any]:
+        self._require_live()
         runner = await self._runner_of(run_id)
         return await _estimate(runner, await runner.remaining(run_id), await self._config(run_id))
 

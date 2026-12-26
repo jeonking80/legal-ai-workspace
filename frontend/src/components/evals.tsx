@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { ConfigVersions } from "@/components/eval-configs";
 import { DatasetReview } from "@/components/eval-datasets";
 import { EvalRuns } from "@/components/eval-runs";
 import { Disclaimer, Notice } from "@/components/ui";
@@ -11,6 +12,7 @@ import { ROLES } from "@/lib/roles";
 
 const TABS = [
   ["runs", "평가 결과"],
+  ["configs", "설정 버전"],
   ["datasets", "정답지 검수"],
 ] as const;
 
@@ -72,11 +74,13 @@ export function Evals() {
               ))}
             </div>
             {user.role !== "reviewer" && (
-              <p className="mt-4 text-sm text-mute">결과를 볼 수 있습니다. 판정과 검수는 검토자만 합니다.</p>
+              <p className="mt-4 text-sm text-mute">결과를 볼 수 있습니다. 실행, 설정, 판정, 검수는 검토자만 합니다.</p>
             )}
             <div id={`panel-${tab}`} role="tabpanel" aria-labelledby={`tab-${tab}`} className="mt-5">
               {tab === "runs" ? (
                 <EvalRuns canJudge={user.role === "reviewer"} onError={handle} />
+              ) : tab === "configs" ? (
+                <ConfigVersions canEdit={user.role === "reviewer"} onError={handle} onStarted={() => setTab("runs")} />
               ) : (
                 <DatasetReview canReview={user.role === "reviewer"} onError={handle} />
               )}

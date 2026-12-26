@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { EvalComparison } from "@/components/eval-compare";
+import { CostConfirm } from "@/components/eval-cost";
 import { EvalResultView } from "@/components/eval-result";
 import { Button, Notice } from "@/components/ui";
 import { api, messageOf, type Comparison, type EvalRun, type EvalRunDetail } from "@/lib/api";
@@ -26,6 +27,27 @@ export function VerdictBadge({ verdict }: { verdict: keyof typeof TONES }) {
       {VERDICTS[verdict]}
     </span>
   );
+}
+
+/** 실행 중에만 약 10초마다 새로 읽는다. 한 번 실패해도 다음 차례에 다시 읽는다. */
+function usePolling(active: boolean, load: () => Promise<void>) {
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => void load().catch(() => undefined), 10_000);
+    return () => clearInterval(timer);
+  }, [active, load]);
+}
+
+function statusText(run: EvalRun): string {
+  const total = run.item_ids.length * run.repeat_count;
+  return run.status === "completed" ? RUN_STATUS.completed : `${RUN_STATUS[run.status]} (${run.done}/${total})`;
+}
+
+function costText({ spent }: EvalRun): string {
+  if (!spent) return "없음";
+  const text = `$${Number(spent.estimated_cost_usd).toFixed(2)}`;
+  const guessed = spent.unconfirmed;
+  return guessed?.calls ? `${text} (추정 ${guessed.calls}회 $${Number(guessed.cost_usd).toFixed(2)} 포함)` : text;
 }
 
 export function EvalRuns({ canJudge, onError }: { canJudge: boolean; onError: (e: unknown) => void }) {
@@ -55,6 +77,13 @@ export function EvalRuns({ canJudge, onError }: { canJudge: boolean; onError: (e
     });
   }, [onError]);
 
+  const openId = run?.id;
+  const reload = useCallback(async () => {
+    if (openId) setRun(await api.evalRun(openId));
+  }, [openId]);
+  const running = runs?.some((r) => r.status === "running") ?? false;
+  usePolling(running && !run && !comparison, refresh);
+
   const [first, second] = picked;
 
   function pick(next: EvalRun) {
@@ -69,7 +98,7 @@ export function EvalRuns({ canJudge, onError }: { canJudge: boolean; onError: (e
         run={run}
         canJudge={canJudge}
         onError={onError}
-        onChanged={async () => setRun(await api.evalRun(run.id))}
+        onChanged={reload}
         onBack={() => {
           setRun(null);
           void guard(refresh);
@@ -79,7 +108,7 @@ export function EvalRuns({ canJudge, onError }: { canJudge: boolean; onError: (e
   return (
     <section aria-label="평가 실행 목록">
       {error && <Notice tone="stop">{error}</Notice>}
-      {runs?.length === 0 && <p className="text-mute">아직 평가한 기록이 없습니다. 평가는 운영자가 실행합니다.</p>}
+      {runs?.length === 0 && <p className="text-mute">아직 평가한 기록이 없습니다. 설정 버전에서 평가를 시작할 수 있습니다.</p>}
       {!runs && !error && <p className="text-mute">불러오는 중입니다.</p>}
       {!!runs?.length && (
         <>
@@ -139,12 +168,13 @@ export function EvalRuns({ canJudge, onError }: { canJudge: boolean; onError: (e
                         <p className="text-[13px] text-mute">
                           {when(r.created_at)} · {r.item_ids.length}문항
                           {r.repeat_count > 1 && ` ${r.repeat_count}회`} · {r.model}
+                          {r.settings && ` · 설정 ${r.settings}`}
                         </p>
                       </td>
-                      <td>{RUN_STATUS[r.status]}</td>
+                      <td>{statusText(r)}</td>
                       <td>{r.is_measurement && passed ? percent(passed) : "측정값 아님"}</td>
                       <td>{r.pending}건</td>
-                      <td>{r.spent ? `$${Number(r.spent.estimated_cost_usd).toFixed(2)}` : "없음"}</td>
+                      <td>{costText(r)}</td>
                     </tr>
                   );
                 })}
@@ -171,6 +201,25 @@ function RunDetail({
   onBack: () => void;
 }) {
   const [open, setOpen] = useState<{ item: string; repeat: number } | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  usePolling(run.status === "running", onChanged);
+
+  async function stop() {
+    setBusy(true);
+    setError("");
+    try {
+      await api.stopRun(run.id);
+      await onChanged();
+    } catch (e) {
+      setError(messageOf(e));
+      onError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (open)
     return (
       <EvalResultView
@@ -191,8 +240,38 @@ function RunDetail({
       </Button>
       <h2 className="mt-1 text-xl font-bold">{DATASETS[run.dataset] ?? run.dataset}</h2>
       <p className="mt-1 text-sm text-mute">
-        {when(run.created_at)} · {RUN_STATUS[run.status]} · {run.model}
+        {when(run.created_at)} · {statusText(run)} · {run.model}
+        {run.settings && ` · 설정 ${run.settings}`} · 비용 {costText(run)}
       </p>
+      {run.stop_report?.reason && <p className="mt-1 text-sm text-warn">멈춘 이유: {run.stop_report.reason}</p>}
+      {error && (
+        <div className="mt-3">
+          <Notice tone="stop">{error}</Notice>
+        </div>
+      )}
+      {canJudge && run.status === "running" && (
+        <Button variant="plain" className="mt-3" disabled={busy} onClick={() => void stop()}>
+          {busy ? "멈추는 중" : "평가 멈추기"}
+        </Button>
+      )}
+      {canJudge && run.status !== "running" && run.status !== "completed" && (
+        <Button className="mt-3" onClick={() => setAsking(true)}>
+          남은 문항 이어서 실행
+        </Button>
+      )}
+      {asking && (
+        <CostConfirm
+          title="이어서 실행"
+          estimate={() => api.estimateResume(run.id)}
+          run={(cost) => api.resumeRun(run.id, cost)}
+          onDone={() => {
+            setAsking(false);
+            void onChanged().catch(onError);
+          }}
+          onClose={() => setAsking(false)}
+          onError={onError}
+        />
+      )}
       {run.is_measurement ? (
         <dl className="mt-4 grid gap-x-8 gap-y-3 sm:grid-cols-3 lg:grid-cols-4">
           {run.headline.map((m) => (

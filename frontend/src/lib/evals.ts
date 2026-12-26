@@ -1,4 +1,4 @@
-import type { Comparison, EvalResult, EvalRun, Metric } from "./api.ts";
+import type { ComparedSide, Comparison, ConfigVersion, EvalResult, EvalRun, Metric } from "./api.ts";
 
 export const DATASETS: Record<string, string> = {
   dev_tuning_10: "질의응답 조정용 10문항",
@@ -68,7 +68,26 @@ export function comparable(base: EvalRun, target: EvalRun): boolean {
 
 /** 실행 시각이 앞선 쪽을 기준으로 둔다. */
 export function inOrder(a: EvalRun, b: EvalRun): [EvalRun, EvalRun] {
-  return a.created_at <= b.created_at ? [a, b] : [b, a];
+  return Date.parse(a.created_at) <= Date.parse(b.created_at) ? [a, b] : [b, a];
+}
+
+/** 비교 화면의 한 칸. 판정이 남았으면 점수보다 먼저 알린다. */
+export function sideText(side: ComparedSide): string {
+  if (side.pending) return "판정 대기";
+  const verdict = side.total > 1 ? `${side.passed}/${side.total}회 통과` : side.passed ? "통과" : "실패";
+  return side.score === null ? verdict : `${verdict} ${side.score}점`;
+}
+
+export const SEARCH_LABELS: Record<string, string> = {
+  context_chunks: "답변에 넣는 근거 수",
+  precedent_chunks: "그중 판례 수",
+  precedent_margin: "판례를 넣는 유사도 여유",
+  min_cosine: "최소 의미 유사도",
+  min_keyword_coverage: "최소 낱말 일치율",
+};
+
+export function isChanged(base: Pick<ConfigVersion, "prompts" | "search">, edited: typeof base): boolean {
+  return JSON.stringify([base.prompts, base.search]) !== JSON.stringify([edited.prompts, edited.search]);
 }
 
 export function when(iso: string): string {

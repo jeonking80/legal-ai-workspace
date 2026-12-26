@@ -177,7 +177,48 @@ export interface EvalRun {
   is_measurement: boolean;
   headline: Metric[];
   pending: number;
-  spent: { tokens: number; estimated_cost_usd: string } | null;
+  spent: {
+    tokens: number;
+    estimated_cost_usd: string;
+    /** 답을 받지 못해 최대치로 적은 호출. 이 항목이 생기기 전의 실행에는 없다. */
+    unconfirmed?: { calls: number; cost_usd: string };
+  } | null;
+  /** 끝난 문항 수(반복 포함) */
+  done: number;
+  /** 설정 버전. null 은 버전이 생기기 전의 실행 */
+  settings: string | null;
+  stop_report: { reason?: string } | null;
+}
+export interface CostEstimate {
+  items: number;
+  calls: number;
+  max_cost_usd: string;
+}
+export type Rules = Record<string, Record<string, string>>;
+export interface ConfigVersion {
+  id: string;
+  version_tag: string;
+  note: string;
+  prompts: Rules;
+  search: Record<string, number>;
+  is_active: boolean;
+  activated_at: string | null;
+  created_at: string;
+  author: string | null;
+  gates: { dataset: string; met: boolean; reason: string | null }[];
+}
+export interface ConfigOverview {
+  can_run: boolean;
+  max_stage_chars: number;
+  limits: Record<string, { min: number; max: number; integer: boolean }>;
+  stages: {
+    stage: string;
+    label: string;
+    segments: ({ text: string } | { slot: string; label: string; optional: boolean })[];
+  }[];
+  /** 고칠 수 없는 재검증 지시문 */
+  verify: string;
+  versions: ConfigVersion[];
 }
 export type Verdict = "pass" | "fail" | "needs_human_review";
 export type Scores = Record<string, number>;
@@ -347,6 +388,22 @@ export const api = {
     item: string,
     body: { repeat: number; verdict?: "pass" | "fail"; scores?: Scores; tags: string[]; note: string; pii_confirmed: boolean },
   ) => post<void>(`/evals/runs/${id}/items/${encodeURIComponent(item)}/judgment`, body),
+  estimateRun: (dataset: string, config_id: string) => post<CostEstimate>("/evals/estimate", { dataset, config_id }),
+  startRun: (dataset: string, config_id: string, confirmed_cost_usd: string) =>
+    post<{ run_id: string }>("/evals/runs", { dataset, config_id, confirmed_cost_usd }),
+  estimateResume: (id: string) => post<CostEstimate>(`/evals/runs/${id}/estimate`),
+  resumeRun: (id: string, confirmed_cost_usd: string) =>
+    post<{ run_id: string }>(`/evals/runs/${id}/resume`, { confirmed_cost_usd }),
+  stopRun: (id: string) => post<void>(`/evals/runs/${id}/stop`),
+  configs: () => call<ConfigOverview>("/evals/configs"),
+  saveConfig: (body: {
+    base_id: string;
+    prompts: Rules;
+    search: Record<string, number>;
+    note: string;
+    pii_confirmed: boolean;
+  }) => post<{ id: string }>("/evals/configs", body),
+  activateConfig: (id: string) => post<void>(`/evals/configs/${id}/activate`),
   evalDatasets: () => call<EvalDatasetSummary[]>("/evals/datasets"),
   evalDataset: (name: string) => call<EvalDatasetDetail>(`/evals/datasets/${name}`),
   reviewItem: (

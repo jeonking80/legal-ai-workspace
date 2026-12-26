@@ -81,7 +81,7 @@ test("실무자와 관리자는 보기만 한다", async ({ page }) => {
   for (const name of ["worker", "admin"]) {
     await page.context().clearCookies();
     await open(page, name);
-    await expect(page.getByText("판정과 검수는 검토자만 합니다.")).toBeVisible();
+    await expect(page.getByText("실행, 설정, 판정, 검수는 검토자만 합니다.")).toBeVisible();
     await list(page).getByRole("button", { name: "시험 질문" }).first().click();
     await page.getByRole("button", { name: /^x1/ }).click();
     await expect(page.getByRole("region", { name: "문항과 정답" })).toBeVisible();
@@ -91,4 +91,69 @@ test("실무자와 관리자는 보기만 한다", async ({ page }) => {
     await expect(page.getByRole("region", { name: "근거 원문" })).toBeVisible();
     await expect(page.getByRole("button", { name: "정답이 맞음" })).toHaveCount(0);
   }
+});
+
+test("규칙을 고치면 새 버전이 되고 평가 전에는 운영할 수 없다", async ({ page }) => {
+  await open(page, "reviewer");
+  await page.getByRole("tab", { name: "설정 버전" }).click();
+  await expect(page.getByRole("row", { name: /^v1/ })).toContainText("운영 중");
+  await page.getByRole("button", { name: "v1", exact: true }).click();
+  const draft = page.getByRole("region", { name: "초안 3단계: 서면 작성" });
+  await expect(draft.getByText(/^고칠 수 없는 문구/).first()).toBeVisible();
+  const extra = draft.getByRole("textbox", { name: /선택/ });
+  await extra.fill("홍길동 사건처럼 증명책임을 적습니다.");
+  const form = page.getByRole("form", { name: "새 버전 저장" });
+  await form.getByLabel("무엇을 왜 바꿨나요").fill("증명책임 누락을 고침");
+  await form.getByRole("button", { name: "새 버전으로 저장" }).click();
+  await expect(form.getByRole("alert")).toContainText("개인정보");
+  await extra.fill("증명책임이 누구에게 있는지 적습니다.");
+  await form.getByRole("button", { name: "새 버전으로 저장" }).click();
+
+  await expect(page.getByRole("heading", { name: /^v2/ })).toContainText("평가 필요");
+  await expect(page.getByRole("list", { name: "운영 조건" })).toContainText("서면 초안 6건");
+  await expect(page.getByRole("button", { name: "이 버전으로 운영" })).toBeDisabled();
+  await expect(page.getByText("실제 AI 호출이 꺼져 있어")).toBeVisible();
+  await expect(page.getByRole("button", { name: "서면 초안 6건 평가" })).toBeDisabled();
+
+  await page.getByLabel(/^최소 의미 유사도/).fill("0.2");
+  await expect(page.getByRole("button", { name: "새 버전으로 저장" })).toBeDisabled();
+});
+
+test("실무자는 설정 버전을 보기만 한다", async ({ page }) => {
+  await open(page, "worker");
+  await page.getByRole("tab", { name: "설정 버전" }).click();
+  await page.getByRole("button", { name: "v1", exact: true }).click();
+  await expect(page.getByRole("region", { name: "검색 수치" })).toBeVisible();
+  await expect(page.getByLabel(/^최소 의미 유사도/)).not.toBeEditable();
+  await expect(page.getByRole("button", { name: "서면 초안 6건 평가" })).toHaveCount(0);
+});
+
+test("최대 비용을 확인해야 평가가 시작되고, 값이 바뀌면 다시 보여 준다", async ({ page }) => {
+  let round = 0;
+  const confirmed: string[] = [];
+  await page.route("**/api/evals/configs", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), can_run: true } });
+  });
+  await page.route("**/api/evals/estimate", (route) =>
+    route.fulfill({ json: { items: 6, calls: 42, max_cost_usd: ["4.60", "4.80"][round++] } }),
+  );
+  await page.route("**/api/evals/runs", async (route) => {
+    if (route.request().method() === "GET") return route.continue();
+    confirmed.push(route.request().postDataJSON().confirmed_cost_usd);
+    return confirmed.length === 1
+      ? route.fulfill({ status: 409, json: { code: "EVAL_COST_CHANGED", message: "최대 비용이 달라졌습니다." } })
+      : route.fulfill({ status: 202, json: { run_id: "x" } });
+  });
+  await open(page, "reviewer");
+  await page.getByRole("tab", { name: "설정 버전" }).click();
+  await page.getByRole("button", { name: "v1", exact: true }).click();
+  await page.getByRole("button", { name: "서면 초안 6건 평가" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("$4.60");
+  await dialog.getByRole("button", { name: "비용 확인하고 실행" }).click();
+  await expect(dialog).toContainText("$4.80");
+  await dialog.getByRole("button", { name: "비용 확인하고 실행" }).click();
+  await expect(list(page)).toBeVisible();
+  expect(confirmed).toEqual(["4.60", "4.80"]);
 });

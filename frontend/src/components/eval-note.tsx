@@ -12,11 +12,18 @@ export function useNotedSave(onError: (e: unknown) => void) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const write = useCallback((value: string) => {
-    setNote(value);
+  /** 내용이 바뀌면 앞서 받은 개인정보 확인은 쓸 수 없다. */
+  const recheck = useCallback(() => {
     setAsking(false);
     setConfirmed(false);
   }, []);
+  const write = useCallback(
+    (value: string) => {
+      setNote(value);
+      recheck();
+    },
+    [recheck],
+  );
 
   async function save(send: (extra: { note: string; pii_confirmed: boolean }) => Promise<void>): Promise<boolean> {
     setBusy(true);
@@ -35,14 +42,14 @@ export function useNotedSave(onError: (e: unknown) => void) {
     }
   }
 
-  const field = (label: string) => (
+  const field = (label: string, maxLength = 1000) => (
     <div>
       <label className="block text-sm font-semibold">
         {label}
         <textarea
           value={note}
           onChange={(e) => write(e.target.value)}
-          maxLength={1000}
+          maxLength={maxLength}
           rows={2}
           className="mt-1 w-full rounded-md border border-line bg-paper px-3 py-2 text-sm font-normal"
         />
@@ -55,10 +62,10 @@ export function useNotedSave(onError: (e: unknown) => void) {
       {asking && (
         <label className="mt-2 flex items-center gap-2 text-sm">
           <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
-          메모에 개인정보가 없음을 확인했습니다
+          입력한 내용에 개인정보가 없음을 확인했습니다
         </label>
       )}
     </div>
   );
-  return { note, busy, save, field };
+  return { note, busy, save, field, recheck };
 }

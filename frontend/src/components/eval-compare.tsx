@@ -1,12 +1,9 @@
 import { TABLE } from "@/components/eval-runs";
 import { Button } from "@/components/ui";
-import type { ComparedSide, Comparison } from "@/lib/api";
-import { CHANGES, DATASETS, delta, percent, showValue, TAGS, when } from "@/lib/evals";
+import type { Comparison } from "@/lib/api";
+import { CHANGES, DATASETS, delta, percent, showValue, sideText, TAGS, when } from "@/lib/evals";
 
 const ORDER = ["worse", "improved", "pending"] as const;
-
-const side = (s: ComparedSide) =>
-  s.score !== null ? `${s.score}점` : s.pending ? "판정 대기" : s.total > 1 ? `${s.passed}/${s.total}회 통과` : s.passed ? "통과" : "실패";
 
 export function EvalComparison({ comparison, onBack }: { comparison: Comparison; onBack: () => void }) {
   const { base, target, config_changes, items, tags } = comparison;
@@ -19,7 +16,8 @@ export function EvalComparison({ comparison, onBack }: { comparison: Comparison;
       </Button>
       <h2 className="mt-1 text-xl font-bold">{DATASETS[base.dataset] ?? base.dataset}</h2>
       <p className="mt-1 text-sm text-mute">
-        기준 {when(base.created_at)}, 비교 {when(target.created_at)}
+        기준 {when(base.created_at)}{base.settings && ` (${base.settings})`}, 비교 {when(target.created_at)}
+        {target.settings && ` (${target.settings})`}
       </p>
 
       <h3 className="mt-6 font-bold">지표</h3>
@@ -80,7 +78,7 @@ export function EvalComparison({ comparison, onBack }: { comparison: Comparison;
                 <li key={i.item_id}>
                   <span className="font-semibold">{i.item_id}</span> {i.title}{" "}
                   <span className="text-mute">
-                    (기준 {side(i.base)}, 비교 {side(i.target)})
+                    (기준 {sideText(i.base)}, 비교 {sideText(i.target)})
                   </span>
                 </li>
               ))}
