@@ -29,8 +29,14 @@ from app.retrieval.keywords import KeywordTokenizer
 
 CURRENT_PHASE = 2
 # 질문에 적은 사건번호(`2022다279795`)
-_CASE_NO = re.compile(r"(?<!\d)\d{2,4}[가-힣]{1,3}\d{1,7}(?!\d)")
+_CASE_NO = re.compile(r"(?<!\d)\d{2,4}(?!조)[가-힣]{1,3}\d{1,7}(?!\d)")
 _K1, _B = 1.2, 0.75  # BM25 표준값
+
+
+def _case_pattern(case_no: str) -> str:
+    """병합 사건은 `2007다38908,38915` 처럼 뒤 번호의 연도·부호를 줄여 적는다."""
+    head, serial = re.fullmatch(r"(\d+\D+)(\d+)", case_no).groups()  # type: ignore[union-attr]
+    return f":{head}([0-9]+,)*{serial}(,|$)"
 
 
 @dataclass(frozen=True)
@@ -132,7 +138,7 @@ class HybridRetriever:
         ranked = await self._vector_ranking(conn, query, scope)
         named: list[uuid.UUID] = []
         if query.case_numbers:
-            wanted = [Document.doc_key.op("~")(f"[:,]{n}(,|$)") for n in query.case_numbers]
+            wanted = [Document.doc_key.op("~")(_case_pattern(n)) for n in query.case_numbers]
             rows = await self._vector_ranking(conn, query, and_(scope, or_(*wanted)))
             named = [chunk_id for chunk_id, _ in rows]
         floor = max(best - self.config.precedent_margin, self.config.min_cosine)

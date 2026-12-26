@@ -287,3 +287,17 @@ def test_ambiguous_precedent_is_refused(old: str, new: str) -> None:
     assert old in PRECEDENT
     with pytest.raises(LegalStructureError):
         chunk_document(PRECEDENT.replace(old, new), "precedent", "p:c:1")
+
+
+def test_bare_articles_in_a_ruling_are_not_reported_missing() -> None:
+    """판결요지의 `제6조` 는 앞에서 말한 법의 조문이다. `자료 없음` 으로 적으면 안 된다."""
+    text = PRECEDENT.replace(
+        "임차인을 보호한다.", "“제6조 제1항의 기간”이라고 하고, 제6조의2를 준용한다. 민법 제162조."
+    )
+    laws = {"주택임대차보호법": "act", "민법": "civil"}
+    articles = {"act": {"제6조", "제6조의2", "제6조의3"}, "civil": {"제618조"}}
+    chunk = chunk_document(text, "precedent", "p:c:1", laws, articles).chunks[0]
+    assert [(r["ref"], r["in_corpus"]) for r in chunk.cross_references] == [
+        ("「주택임대차보호법」 제6조의3제1항", True),
+        ("「민법」 제162조", False),
+    ]

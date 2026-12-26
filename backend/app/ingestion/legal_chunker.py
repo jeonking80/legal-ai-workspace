@@ -507,7 +507,7 @@ def _holdings(text: str, label: str, start: int, end: int) -> dict[int, _Part]:
             raise LegalStructureError(f"{label} 번호가 이어지지 않습니다: {m[0].strip()}")
         parts.append(_Part(f"{label}{number}", m.start()))
     if not parts:
-        return {0: _Part(label, start, end)}
+        return {0: _Part(label, *_trim(text, start, end))}
     if text[start : parts[0].start].strip():
         raise LegalStructureError(f"{label} 첫 번호 앞에 글이 있습니다")
     return dict(enumerate(_close(text, parts, end), 1))
@@ -535,6 +535,9 @@ def _precedent(
     for number, ruling in rulings.items():
         issue = issues[number]
         pair = [_unit(text, id_prefix, p.number, p.start, p.end) for p in (issue, ruling)]
+        references = _cross_references(
+            text, ruling.start, ruling.end, "", (), known_laws, law_articles
+        )
         units += pair
         chunks.append(
             Chunk(
@@ -544,7 +547,9 @@ def _precedent(
                 ruling.end,
                 tuple(u.canonical_id for u in pair),
                 False,
-                _cross_references(text, ruling.start, ruling.end, "", (), known_laws, law_articles),
+                # 법령 이름 없는 `제6조` 는 어느 법인지 알 수 없다. `자료 없음` 으로 적으면
+                # 실려 있는 조문까지 없는 것으로 읽힌다.
+                tuple(r for r in references if r["ref"].startswith("「")),
             )
         )
     return ChunkedDocument(units, chunks)

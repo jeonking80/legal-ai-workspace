@@ -207,10 +207,13 @@ async def test_precedent_is_added_without_displacing_statutes(
     question = "차임이나 보증금 증액청구 한도"
     before = await search(api, question)
     await ingest_corpus(owner, directory, Indexer(FakeEmbedder(), TOKENIZER))
+    # 병합 사건은 뒤 번호로 물어도 찾는다.
+    assert (await search(api, f"{question} 2022다2"))[-1].is_precedent
     after = await search(api, f"{question} 2022다1")
-    assert [c.is_precedent for c in after][-1]
+    assert after[-1].is_precedent
     assert {c.chunk_id for c in before} <= {c.chunk_id for c in after}
-    assert not any(c.is_precedent for c in await search(api, f"{question} 2022다11"))
+    for other in ("2022다11", "2022다12", "2021다2", "2022나2"):
+        assert not any(c.is_precedent for c in await search(api, f"{question} {other}")), other
 
     script.facts = lambda p: {**STRUCTURED, "queries": [f"{question} 2022다1"]}
     unit = "precedent:대법원:2022다1,2:판결요지"

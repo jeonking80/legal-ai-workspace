@@ -3,10 +3,11 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.agents.prompts import DRAFT_SYSTEM
 from app.core.config import Settings
 from app.ingestion.legal_chunker import chunk_document
 from app.pii.engine import PiiKind, PiiSpan
-from app.qa.service import MAX_QUESTION_CHARS, build_prompt, mask_question
+from app.qa.service import MAX_QUESTION_CHARS, SYSTEM_PROMPT, build_prompt, mask_question
 from app.retrieval import embedding
 from app.retrieval.benchmark import RECALL_TARGET, measure
 from app.retrieval.config import RetrievalConfig
@@ -181,3 +182,15 @@ def test_document_cannot_break_out_of_source_block() -> None:
     chunk = RetrievedChunk(uuid.uuid4(), uuid.uuid4(), hostile, "1", False, hostile, [], [])
     prompt = build_prompt("정상 질문", [chunk])
     assert prompt.count("</sources>") == 1 and prompt.count("<question>") == 1
+
+
+def test_article_numbers_are_not_case_numbers() -> None:
+    retriever = HybridRetriever(CONFIG, NoEmbedding(), TOKENIZER)
+    question = "시행령 제14조의2 와 대법원 2007다38908, 38915 판결, 97다43468 의 관계"
+    assert retriever.encode(question).case_numbers == ["2007다38908", "97다43468"]
+
+
+def test_both_prompts_tell_how_to_use_precedents() -> None:
+    for prompt in (SYSTEM_PROMPT, DRAFT_SYSTEM):
+        assert "현행 법령과 다르면 현행 법령을 따릅니다" in prompt
+        assert "법리는 판결요지에서 인용합니다" in prompt

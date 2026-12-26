@@ -678,3 +678,29 @@ async def test_concurrent_confirm_stores_once(api: Api, owner: AsyncEngine) -> N
     results = await asyncio.gather(confirm(kim, review), confirm(kim, review))
     assert sorted(r.status_code for r in results)[0] == 201
     assert len(await rows(owner, "SELECT 1 FROM documents WHERE NOT is_public_corpus")) == 1
+
+
+async def test_precedent_date_can_be_corrected(
+    api: Api, owner: AsyncEngine, tmp_path: Path
+) -> None:
+    """판례 id 에는 선고일이 없다. 선고일 오기를 고쳐 다시 넣어도 같은 문서로 바뀐다."""
+    body = "사건 [판결]\n【판시사항】\n쟁점\n【판결요지】\n임대인이 증명하여야 한다.\n"
+    (tmp_path / "p.txt").write_text(body, "utf-8")
+    for day in ("2023-01-02", "2023-01-03"):
+        entry = {
+            "doc_key": "대법원:2022다1",
+            "doc_type": "precedent",
+            "title": "대법원 2022다1 판결",
+            "source": "시험",
+            "effective_date": day,
+            "version": day,
+            "phase": 2,
+            "path": "p.txt",
+            "sha256": hashlib.sha256(body.encode()).hexdigest(),
+        }
+        (tmp_path / "manifest.json").write_text(json.dumps({"documents": [entry]}), "utf-8")
+        await ingest_corpus(owner, tmp_path, Indexer(FakeEmbedder(), TOKENIZER))
+    stored = await rows(
+        owner, "SELECT version, superseded_at FROM documents WHERE doc_type = 'precedent'"
+    )
+    assert stored == [{"version": "2023-01-03", "superseded_at": None}]

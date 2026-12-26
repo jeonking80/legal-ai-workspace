@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import and_, delete, func, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.db.models import Document, DocumentChunk, EmbeddingSegment
@@ -76,11 +76,19 @@ async def ingest_corpus(
             )
     async with engine.begin() as conn:
         for entry, text, index in prepared:
+            # 같은 시행본을 다시 넣어도 과거 답변의 document_id 가 끊기지 않는다.
+            document_id = uuid.uuid5(uuid.NAMESPACE_URL, entry.id_prefix)
             # 같은 시행본의 교정은 바꿔 넣고, 새 시행본이면 옛것을 검색에서만 뺀다.
+            # 판례 id 에는 날짜가 없어, 선고일을 고치면 id 로 찾아야 한다.
             await conn.execute(
                 delete(Document).where(
-                    Document.doc_key == entry.doc_key,
-                    Document.effective_date == entry.effective_date,
+                    or_(
+                        Document.id == document_id,
+                        and_(
+                            Document.doc_key == entry.doc_key,
+                            Document.effective_date == entry.effective_date,
+                        ),
+                    )
                 )
             )
             await conn.execute(
@@ -88,8 +96,6 @@ async def ingest_corpus(
                 .where(Document.doc_key == entry.doc_key, Document.superseded_at.is_(None))
                 .values(superseded_at=func.now())
             )
-            # 같은 시행본을 다시 넣어도 과거 답변의 document_id 가 끊기지 않는다.
-            document_id = uuid.uuid5(uuid.NAMESPACE_URL, entry.id_prefix)
             await conn.execute(
                 insert(Document).values(
                     id=document_id,
