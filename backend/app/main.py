@@ -13,6 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 from starlette.formparsers import MultiPartParser
 
@@ -23,7 +24,10 @@ from app.api.evals import router as evals_router
 from app.api.routes import MAX_REQUEST_BYTES, router
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.eval.build import answer_runner, draft_runner
+from app.eval.configs import ConfigConsole
 from app.eval.console import EvalConsole
+from app.eval.launcher import EvalLauncher
 from app.ingestion.documents import DocumentService
 from app.llm.circuit_breaker import BudgetCircuitBreaker
 from app.llm.errors import BudgetError, LLMGatewayError
@@ -82,9 +86,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     tokenizer = await asyncio.to_thread(KeywordTokenizer)
     store = EphemeralReviewStore()
-    documents = DocumentService(engine, store, Indexer(embedder, tokenizer))
+    indexer = Indexer(embedder, tokenizer)
+    documents = DocumentService(engine, store, indexer)
     retriever = HybridRetriever(config, embedder, tokenizer)
     gateway = build_gateway(settings, engine)
+    # 평가는 권한이 따로인 계정으로 돌린다. 예산 원장은 같은 표를 쓴다.
+    eval_gateway = build_gateway(settings, console)
+    launcher = EvalLauncher(
+        console,
+        {
+            "answers": answer_runner(console, settings, retriever, eval_gateway),
+            "drafts": draft_runner(console, settings, retriever, indexer, eval_gateway),
+        },
+        BudgetCircuitBreaker(console, tz=settings.tz, ttl_seconds=settings.reservation_ttl_seconds),
+        settings.evals_dir,
+        live=settings.llm_mode == "live" and settings.allow_live_llm,
+    )
+    try:
+        await launcher.recover()
+    except (SQLAlchemyError, OSError):
+        logger.exception("끊긴 평가를 정리하지 못했습니다")
     app.state.services = Services(
         settings=settings,
         engine=engine,
@@ -96,6 +117,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         qa=QaService(engine, retriever, gateway),
         workflow=DraftWorkflowEngine(engine, retriever, gateway),
         evals=EvalConsole(console, engine, settings.evals_dir),
+        configs=ConfigConsole(console, settings.evals_dir, config.top_k),
+        launcher=launcher,
         pii=lazy_pii(settings),
     )
     purge = asyncio.create_task(_purge_loop(documents))
@@ -105,6 +128,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         purge.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await purge
+        await launcher.close()
         await console.dispose()
         await engine.dispose()
 

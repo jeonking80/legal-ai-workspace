@@ -1,4 +1,4 @@
-"""평가 화면: 실행 결과 조회·비교, 사람 판정, 정답지 검수. 평가를 실행하지는 않는다."""
+"""평가 화면: 실행 결과 조회·비교, 사람 판정, 정답지 검수."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from sqlalchemy import Select, insert, select
+from sqlalchemy import Select, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.audit import write_audit
@@ -21,9 +21,10 @@ from app.db.models import (
     EvalDatasetReview,
     EvalRun,
     EvalRunItem,
+    PromptSearchConfig,
     User,
 )
-from app.eval.base import Actor, EvalError, latest_reviews
+from app.eval.base import Actor, EvalError, EvalNotFoundError, latest_reviews
 from app.eval.compare import (
     Outcome,
     config_changes,
@@ -63,16 +64,17 @@ _RUN_COLUMNS = (
     EvalRun.created_at,
     EvalRun.finished_at,
     EvalRun.dataset_id,
+    EvalRun.cache_read_bypassed,
+    PromptSearchConfig.version_tag,
+    select(func.count())
+    .where(EvalRunItem.eval_run_id == EvalRun.id)
+    .scalar_subquery()
+    .label("done"),
     EvalDataset.name.label("dataset"),
     EvalDataset.scenario,
     EvalDataset.version,
     EvalDataset.items_sha256,
 )
-
-
-class EvalNotFoundError(AppError):
-    code = "EVAL_NOT_FOUND"
-    http_status = 404
 
 
 class DatasetItemChangedError(AppError):
@@ -293,7 +295,11 @@ class EvalConsole:
 
 
 def _runs() -> Select[Any]:
-    return select(*_RUN_COLUMNS).join(EvalDataset, EvalDataset.id == EvalRun.dataset_id)
+    return (
+        select(*_RUN_COLUMNS)
+        .join(EvalDataset, EvalDataset.id == EvalRun.dataset_id)
+        .outerjoin(PromptSearchConfig, PromptSearchConfig.id == EvalRun.config_id)
+    )
 
 
 async def _load(conn: AsyncConnection, run_id: uuid.UUID) -> Any:
@@ -333,6 +339,8 @@ def _conditions(run: Any) -> dict[str, Any]:
         "llm_mode": run.llm_mode,
         "purpose": run.purpose,
         "model": run.model,
+        "cache_read_bypassed": run.cache_read_bypassed,
+        "settings": run.version_tag,
         **run.config_json,
     }
 
@@ -348,6 +356,8 @@ def _summary(run: Any) -> dict[str, Any]:
         "item_ids": run.item_ids,
         "repeat_count": run.repeat_count,
         "status": run.status,
+        "settings": run.version_tag,
+        "done": run.done,
         "llm_mode": run.llm_mode,
         "model": run.model,
         "created_at": run.created_at,

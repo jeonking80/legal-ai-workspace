@@ -16,8 +16,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import delete, insert, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.agents import prompts
@@ -38,6 +37,7 @@ from app.agents.workflow import (
     DraftWorkflowEngine,
     LlmCall,
 )
+from app.aiconfig.config import AiConfig, load_config
 from app.core.auth import CurrentUser
 from app.db.models import (
     Document,
@@ -46,7 +46,6 @@ from app.db.models import (
     DraftStep,
     EvalRun,
     EvalRunItem,
-    User,
 )
 from app.eval.base import (
     LOCAL,
@@ -55,6 +54,7 @@ from app.eval.base import (
     RunnerBase,
     corpus_hashes,
     dataset_json,
+    done_items,
     expected_spans,
     is_reviewed,
     load_run,
@@ -63,6 +63,7 @@ from app.eval.base import (
 )
 from app.eval.dataset import DatasetBase, DraftDataset, DraftItem
 from app.eval.grader import Span
+from app.eval.lock import EvalLock
 from app.eval.metrics import ratio
 from app.ingestion.documents import id_prefix_of, store_document
 from app.ingestion.legal_chunker import chunk_document
@@ -82,7 +83,6 @@ RUBRIC = {
     "form": "서면 구조·한계 고지",
 }
 MAX_SCORE = 2
-_EVAL_EMAIL = "eval-runner@local.invalid"
 # 앞 단계의 답이 다음 단계의 입력이 된다. 길이를 미리 알 수 없어 출력 상한을 바이트로 바꿔 본다.
 _BYTES_PER_TOKEN = 4
 _MAX_RETRIES = 2
@@ -161,6 +161,8 @@ class DraftEstimate:
 
 
 class DraftEvalRunner(RunnerBase[DraftItem]):
+    dataset_type = DraftDataset
+
     def __init__(
         self,
         engine: AsyncEngine,
@@ -177,19 +179,29 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
         self._gateway = gateway
         self._specs = specs
 
-    async def start(
+    async def create_run(
         self,
+        lock: EvalLock,
         name: str,
         dataset: DatasetBase[DraftItem],
         *,
+        config: AiConfig,
         repeat: int = 1,
         item_ids: list[str] | None = None,
         calibration_demo: bool = False,
+        actor: Actor = LOCAL,
     ) -> uuid.UUID:
         if calibration_demo and (repeat != 1 or not item_ids or len(set(item_ids)) != 1):
             raise EvalError("초안 상한 보정은 --items 로 고른 1건을 한 번만 실행합니다")
-        return await super().start(
-            name, dataset, repeat=repeat, item_ids=item_ids, calibration_demo=calibration_demo
+        return await super().create_run(
+            lock,
+            name,
+            dataset,
+            config=config,
+            repeat=repeat,
+            item_ids=item_ids,
+            calibration_demo=calibration_demo,
+            actor=actor,
         )
 
     async def _check(self, conn: AsyncConnection, items: list[DraftItem]) -> None:
@@ -200,13 +212,13 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
             if missing:
                 raise EvalError(f"{item.id} 의 첨부 문서에 없는 인용: {', '.join(sorted(missing))}")
 
-    async def _config(self, conn: AsyncConnection) -> dict[str, Any]:
+    async def _config(self, conn: AsyncConnection, config: AiConfig) -> dict[str, Any]:
         calls = (FACTS_CALL, ISSUES_CALL, DRAFT_CALL, VERIFY_CALL)
-        systems = "\n".join(c.system for c in calls)
+        systems = "\n".join(c.system(config) for c in calls)
         return {
             "prompt_version": prompts.PROMPT_VERSION,
             "prompt_sha256": hashlib.sha256(systems.encode()).hexdigest(),
-            "retrieval": self._retriever.config.model_dump(mode="json"),
+            "retrieval": self._retriever.using(config.search).config.model_dump(mode="json"),
             "models": {
                 tier: {"provider": s.provider, "model": s.model, "effort": s.effort}
                 for tier, s in self._specs.items()
@@ -215,27 +227,15 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
         }
 
     async def _refresh(self, conn: AsyncConnection, run_id: uuid.UUID) -> None:
-        await _refresh_metrics(conn, run_id)
+        await refresh_metrics(conn, run_id)
 
-    async def _loop(self, run_id: uuid.UUID, resuming: bool) -> tuple[str, dict[str, Any] | None]:
-        async with self._engine.begin() as conn:
+    async def _loop(self, run_id: uuid.UUID, lock: EvalLock) -> tuple[str, dict[str, Any] | None]:
+        async with self._engine.connect() as conn:
             run = await load_run(conn, run_id)
-            dataset = DraftDataset.model_validate(await dataset_json(conn, run.dataset_id))
-            items = dataset.select(run.item_ids)
+            config = await load_config(conn, run.config_id)
+            items = await self._items(conn, run)
             spans = await expected_spans(conn, _public_ids(items))
-            done = {
-                (r.item_id, r.repeat_idx)
-                for r in await conn.execute(
-                    select(EvalRunItem.item_id, EvalRunItem.repeat_idx).where(
-                        EvalRunItem.eval_run_id == run_id
-                    )
-                )
-            }
-            await conn.execute(
-                update(EvalRun)
-                .where(EvalRun.id == run_id)
-                .values(status="running", stop_report=None, finished_at=None)
-            )
+            done = await done_items(conn, run_id)
             user = await _eval_user(conn)
         purpose = Purpose(run.purpose)
         billing = (
@@ -252,7 +252,8 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
                     continue
                 draft_id = _draft_id(run_id, item.id, repeat_idx)
                 at = {"item_id": item.id, "repeat": repeat_idx + 1, "completed": len(done)}
-                await self._prepare(draft_id, item, user)
+                await lock.check()
+                await self._prepare(draft_id, item, user, config)
                 try:
                     stopped = await self._write(workflow, user, draft_id)
                 except (LLMGatewayError, DraftMockModeError) as err:
@@ -279,7 +280,9 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
                 self._progress(f"[{len(done)}/{total}] {item.id} {tags}")
         return "completed", None
 
-    async def _prepare(self, draft_id: uuid.UUID, item: DraftItem, user: CurrentUser) -> None:
+    async def _prepare(
+        self, draft_id: uuid.UUID, item: DraftItem, user: CurrentUser, config: AiConfig
+    ) -> None:
         """화면에서 검수·매칭까지 마친 것과 같은 상태를 만든다. 멈춘 초안이 있으면 그대로 쓴다."""
         async with self._engine.connect() as conn:
             if await conn.scalar(select(DraftRun.id).where(DraftRun.id == draft_id)):
@@ -303,6 +306,7 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
                     attached_doc_ids=[str(i) for i in ids],
                     facts_masked=item.facts,
                     entity_binding_json=_binding(item, draft_id),
+                    config_id=config.id,
                     status=DraftStatus.FACT_STRUCTURING,
                 )
             )
@@ -401,7 +405,7 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
 
     # ── 사전 점검(토큰 0) ───────────────────────────────────────────────────
 
-    async def estimate(self, items: Sequence[DraftItem]) -> DraftEstimate:
+    async def estimate(self, items: Sequence[DraftItem], config: AiConfig) -> DraftEstimate:
         """가장 긴 자료만 뽑히고 모든 답이 출력 상한까지 차며 재시도를 다 쓴다고 본다."""
         async with self._engine.connect() as conn:
             await self._check(conn, list(items))
@@ -416,7 +420,7 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
         longest = sorted(loaded, key=_source_size, reverse=True)
         chunks = [c for c in longest if not c.is_precedent][:MAX_SOURCES]
         chunks += [c for c in longest if c.is_precedent][:MAX_PRECEDENTS]
-        per_draft = [(item.id, *self._bound(item, chunks)) for item in items]
+        per_draft = [(item.id, *self._bound(item, chunks, config)) for item in items]
         largest = max(per_draft, key=lambda d: d[2])
         return DraftEstimate(
             drafts=len(items),
@@ -429,7 +433,7 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
         )
 
     def _bound(
-        self, item: DraftItem, chunks: Sequence[RetrievedChunk]
+        self, item: DraftItem, chunks: Sequence[RetrievedChunk], config: AiConfig
     ) -> tuple[int, Decimal, int, Decimal]:
         def filler(call: LlmCall[Any]) -> str:
             return "x" * (call.max_tokens * _BYTES_PER_TOKEN)
@@ -455,6 +459,7 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
         for call, prompt in plans:
             req = call.request(
                 prompt + prompts.RETRY_NOTE,
+                config,
                 step="ESTIMATE",
                 billing=Billing(),
                 task_id="estimate",
@@ -506,21 +511,11 @@ def _binding(item: DraftItem, draft_id: uuid.UUID) -> dict[str, dict[str, str]]:
 
 
 async def _eval_user(conn: AsyncConnection) -> CurrentUser:
-    """초안의 작성자 자리를 채우는 계정. 비활성이고 비밀번호가 없어 로그인할 수 없다."""
-    await conn.execute(
-        pg_insert(User)
-        .values(
-            id=uuid.uuid4(),
-            email=_EVAL_EMAIL,
-            name="평가 실행기",
-            role="practitioner",
-            password_hash="!",  # noqa: S106 - 어떤 비밀번호와도 맞지 않는 값
-            is_active=False,
-        )
-        .on_conflict_do_nothing(index_elements=["email"])
-    )
-    row = (await conn.execute(select(User.__table__).where(User.email == _EVAL_EMAIL))).one()
-    return CurrentUser(id=row.id, email=row.email, name=row.name, role=row.role)
+    """초안의 작성자 자리를 채우는 계정(마이그레이션 0009). 로그인할 수 없다."""
+    found = await conn.scalar(select(func.eval_account_id()))
+    if found is None:
+        raise EvalError("평가용 계정이 없습니다. 마이그레이션을 확인하세요")
+    return CurrentUser(id=found, email="", name="평가 실행기", role="practitioner")
 
 
 # ── 사람 채점과 보고 ─────────────────────────────────────────────────────────
@@ -558,7 +553,7 @@ async def score_draft(
         item_id,
         repeat,
         change=change,
-        refresh=_refresh_metrics,
+        refresh=refresh_metrics,
         tags=tags,
         reason=reason,
         actor=actor,
@@ -575,15 +570,19 @@ async def _results(conn: AsyncConnection, run_id: uuid.UUID) -> Sequence[Any]:
     return rows.all()
 
 
-async def _refresh_metrics(conn: AsyncConnection, run_id: uuid.UUID) -> None:
+def task_ids(run: Any) -> list[str]:
+    """이 실행이 예산에 남긴 작업 ID. 실측 시연은 초안마다 따로 센다."""
+    if run.purpose == Purpose.CALIBRATION_DEMO:
+        return [str(_draft_id(run.id, i, 0)) for i in run.item_ids]
+    return [str(run.id)]
+
+
+async def refresh_metrics(conn: AsyncConnection, run_id: uuid.UUID) -> None:
     run = await load_run(conn, run_id)
     rows = await _results(conn, run_id)
     checks = [r.citation_report["checks"] for r in rows if r.citation_report["checks"]]
     issues = [i["cited"] for c in checks for i in c["issues"]]
     scored = [r.rubric_scores for r in rows if r.rubric_scores]
-    task_ids = [str(run_id)]
-    if run.purpose == Purpose.CALIBRATION_DEMO:
-        task_ids = [str(_draft_id(run_id, i, 0)) for i in run.item_ids]
     metrics = {
         "is_measurement": run.llm_mode != "mock" and bool(rows),
         "expected": len(run.item_ids) * run.repeat_count,
@@ -607,7 +606,7 @@ async def _refresh_metrics(conn: AsyncConnection, run_id: uuid.UUID) -> None:
         "verdicts": dict(sum((Counter(c["verdicts"]) for c in checks), Counter())),
         "paragraphs": dict(sum((Counter(c["paragraphs"]) for c in checks), Counter())),
         "llm_calls": sum(s["calls"] for r in rows for s in r.answer_json["steps"]),
-        "spent": await spent(conn, task_ids),
+        "spent": await spent(conn, task_ids(run)),
     }
     await conn.execute(update(EvalRun).where(EvalRun.id == run_id).values(metrics_json=metrics))
 

@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from app.agents.content import DraftContent
 from app.agents.entity_binding import FACTS, FACTS_LABEL, BindingSource, bind, check_reserved
 from app.agents.states import DraftStatus, InvalidDraftStateError, check_move
+from app.aiconfig.config import active_config
 from app.core.audit import write_audit
 from app.core.auth import CurrentUser, ForbiddenError
 from app.core.errors import AppError
@@ -149,6 +150,7 @@ class DraftService:
                         attached_doc_ids=[str(d) for d in intake.document_ids],
                         facts_masked=masked.text,
                         entity_binding_json=binding,
+                        config_id=(await active_config(conn)).id,
                         status=DraftStatus.FACT_STRUCTURING,
                     )
                 )

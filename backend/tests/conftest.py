@@ -78,6 +78,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine  # noqa: E40
 
 from app.cli import load_policies, seed_policies  # noqa: E402
 from app.core.config import REPO_ROOT  # noqa: E402
+from tests.helpers import seed_first_config  # noqa: E402
 from tests.pgcluster import admin_url  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -152,6 +153,7 @@ async def owner(db_urls: dict[str, str]) -> AsyncIterator[AsyncEngine]:
                 "RESTART IDENTITY CASCADE"
             )
         )
+    await seed_first_config(engine)
     await seed_policies(engine, load_policies(REPO_ROOT / "config" / "budget.yaml"))
     yield engine
     await engine.dispose()

@@ -11,7 +11,9 @@ from app.agents.drafts import DraftService
 from app.agents.workflow import DraftWorkflowEngine
 from app.core.auth import CurrentUser, ForbiddenError, resolve
 from app.core.config import Settings
+from app.eval.configs import ConfigConsole
 from app.eval.console import EvalConsole
+from app.eval.launcher import EvalLauncher
 from app.ingestion.documents import DocumentService
 from app.llm.circuit_breaker import BudgetCircuitBreaker
 from app.pii.engine import PiiEngine
@@ -30,6 +32,8 @@ class Services:
     drafts: DraftService
     workflow: DraftWorkflowEngine
     evals: EvalConsole
+    configs: ConfigConsole
+    launcher: EvalLauncher
     # 모델을 못 불러오면 PiiEngineUnavailableError(503). 로그인·열람은 계속 된다.
     pii: Callable[[], PiiEngine]
 

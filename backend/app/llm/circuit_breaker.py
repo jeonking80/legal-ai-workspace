@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -189,6 +189,12 @@ class BudgetCircuitBreaker:
         """TTL 이 지난 고아 예약 정리(CLI·주기 작업용). 매 예약 시에도 자동 수행된다."""
         async with self._engine.begin() as conn:
             return await self._expire_stale(conn, await self._lock_policies(conn))
+
+    async def expire_tasks(self, task_ids: Sequence[str]) -> int:
+        """실행이 죽은 것이 확실한 작업의 예약을 TTL 을 기다리지 않고 정리한다."""
+        async with self._engine.begin() as conn:
+            policies = await self._lock_policies(conn)
+            return await self._expire(conn, policies, TokenReservation.task_id.in_(task_ids))
 
     async def record_cache_hit(self, req: LLMRequest, spec: ModelSpec) -> None:
         async with self._engine.begin() as conn:
@@ -554,14 +560,17 @@ class BudgetCircuitBreaker:
             return True
 
     async def _expire_stale(self, conn: AsyncConnection, policies: dict[str, Policy]) -> int:
+        old = TokenReservation.created_at < self._clock() - self._ttl
+        return await self._expire(conn, policies, old)
+
+    async def _expire(
+        self, conn: AsyncConnection, policies: dict[str, Policy], target: ColumnElement[bool]
+    ) -> int:
         rows = (
             (
                 await conn.execute(
                     update(TokenReservation)
-                    .where(
-                        TokenReservation.status == "reserved",
-                        TokenReservation.created_at < self._clock() - self._ttl,
-                    )
+                    .where(TokenReservation.status == "reserved", target)
                     .values(status="expired_estimated", settled_at=self._clock())
                     .returning(*TokenReservation.__table__.c)
                 )

@@ -3,11 +3,11 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.agents.prompts import DRAFT_SYSTEM
+from app.aiconfig.templates import render
 from app.core.config import Settings
 from app.ingestion.legal_chunker import chunk_document
 from app.pii.engine import PiiKind, PiiSpan
-from app.qa.service import MAX_QUESTION_CHARS, SYSTEM_PROMPT, build_prompt, mask_question
+from app.qa.service import MAX_QUESTION_CHARS, build_prompt, mask_question
 from app.retrieval import embedding
 from app.retrieval.benchmark import RECALL_TARGET, measure
 from app.retrieval.config import RetrievalConfig
@@ -21,6 +21,7 @@ from app.retrieval.embedding import (
 from app.retrieval.indexer import Indexer
 from app.retrieval.keywords import KeywordTokenizer
 from app.retrieval.search import HybridRetriever, RetrievedChunk
+from tests.helpers import FIRST
 
 SETTINGS = Settings()
 CONFIG = RetrievalConfig.load(SETTINGS.config_dir)
@@ -191,6 +192,7 @@ def test_article_numbers_are_not_case_numbers() -> None:
 
 
 def test_both_prompts_tell_how_to_use_precedents() -> None:
-    for prompt in (SYSTEM_PROMPT, DRAFT_SYSTEM):
+    for stage in ("qa", "draft"):
+        prompt = render(stage, FIRST["prompts"][stage])
         assert "현행 법령과 다르면 현행 법령을 따릅니다" in prompt
         assert "법리는 판결요지에서 인용합니다" in prompt

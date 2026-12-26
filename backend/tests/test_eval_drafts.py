@@ -37,7 +37,17 @@ from app.retrieval.config import RetrievalConfig
 from app.retrieval.corpus import ingest_corpus, load_manifest
 from app.retrieval.indexer import Indexer
 from app.retrieval.search import HybridRetriever
-from tests.helpers import CLAUDE, events, gateway, rows, set_policies
+from tests.helpers import (
+    CLAUDE,
+    current_config,
+    events,
+    gateway,
+    resume,
+    rows,
+    set_policies,
+    set_search,
+    start,
+)
 from tests.test_api import TOKENIZER, AnswerProvider, Api, FakeEmbedder, write_corpus
 from tests.test_draft_workflow import LIMIT, STEPS, STRUCTURED, Script, cite, draft_of, paragraph
 
@@ -155,10 +165,11 @@ def test_dataset_rejects_wrong_binding() -> None:
 async def make(owner: AsyncEngine, tmp_path: Path) -> Make:
     async def build(**kw: Any) -> tuple[DraftEvalRunner, Script]:
         await set_policies(owner, **kw.pop("policies", {}))
+        await set_search(owner, min_cosine=0.0)
         embedder = FakeEmbedder()
         indexer = Indexer(embedder, TOKENIZER)
         await ingest_corpus(owner, write_corpus(tmp_path), indexer)
-        config = RetrievalConfig.load(REPO_ROOT / "config").model_copy(update={"min_cosine": 0.0})
+        config = RetrievalConfig.load(REPO_ROOT / "config")
         provider = AnswerProvider()
         script = Script(cast(Api, SimpleNamespace(provider=provider)))
         runner = DraftEvalRunner(
@@ -183,7 +194,7 @@ async def test_run_uses_the_real_workflow_and_leaves_no_drafts(
     owner: AsyncEngine, make: Make
 ) -> None:
     runner, script = await make()
-    run_id = await runner.start(NAME, SMALL)
+    run_id = await start(runner, NAME, SMALL)
     assert script.calls == 8
     body = await load_draft_report(owner, run_id)
     metrics = body["metrics"]
@@ -213,7 +224,7 @@ async def test_attached_document_citations_are_recognised(owner: AsyncEngine, ma
         paragraph("한도가 있다.", cite(p, LIMIT)),
         paragraph("협의한다.", cite(p, "제1조(증액) 협의한다")),
     )
-    run_id = await runner.start(NAME, SMALL, item_ids=["t1"])
+    run_id = await start(runner, NAME, SMALL, item_ids=["t1"])
     (item,) = (await load_draft_report(owner, run_id))["items"]
     assert all(i["cited"] for i in item["checks"]["issues"]) and item["tags"] == []
 
@@ -227,7 +238,7 @@ async def test_failed_draft_is_recorded_and_the_run_goes_on(owner: AsyncEngine, 
         return draft_of(paragraph("근거 없는 글")) if first else good(prompt)
 
     script.draft = draft
-    run_id = await runner.start(NAME, SMALL)
+    run_id = await start(runner, NAME, SMALL)
     body = await load_draft_report(owner, run_id)
     assert body["status"] == "completed"
     assert [(i["verdict"], i["tags"][0]) for i in body["items"]] == [
@@ -248,7 +259,7 @@ async def test_budget_stop_resumes_from_the_stopped_step(owner: AsyncEngine, mak
 
     # 사실 정리(예약 약 7천)는 되고 쟁점 정리부터 막히는 상한
     await set_policies(owner, eval_run=9_000)
-    run_id = await runner.start(NAME, SMALL, item_ids=["t1"])
+    run_id = await start(runner, NAME, SMALL, item_ids=["t1"])
     body = await load_draft_report(owner, run_id)
     stop = body["stop_report"]
     assert body["status"] == "paused_budget" and body["items"] == []
@@ -259,7 +270,7 @@ async def test_budget_stop_resumes_from_the_stopped_step(owner: AsyncEngine, mak
         "PAUSED_BUDGET"
     ]
     await set_policies(owner)
-    await runner.resume(run_id)
+    await resume(runner, run_id)
     assert (await load_draft_report(owner, run_id))["status"] == "completed"
     assert [len(script.prompts[s]) for s in STEPS] == [1, 0, 1, 1, 1]
     assert await leftovers(owner) == [0, 0, 0]
@@ -276,12 +287,12 @@ async def test_provider_failure_stops_without_fallback_and_resumes(
         raise ProviderError("claude", "down", status=529)
 
     script.draft = broken
-    run_id = await runner.start(NAME, SMALL, item_ids=["t1"], calibration_demo=True)
+    run_id = await start(runner, NAME, SMALL, item_ids=["t1"], calibration_demo=True)
     body = await load_draft_report(owner, run_id)
     assert (body["status"], body["stop_report"]["code"]) == ("failed", ProviderError.code)
     assert backup.prompts == []  # 다른 모델의 값이 실측에 섞이지 않는다
     script.draft = good
-    await runner.resume(run_id)
+    await resume(runner, run_id)
     assert (await load_draft_report(owner, run_id))["status"] == "completed"
     assert len(script.prompts[STEPS[0]]) == 1
 
@@ -291,8 +302,8 @@ async def test_calibration_demo_measures_the_draft_scope(owner: AsyncEngine, mak
     runner, _ = await make(policies={"draft_agent": pending})
     for args in ({}, {"item_ids": ["t1", "t2"]}, {"item_ids": ["t1"], "repeat": 2}):
         with pytest.raises(EvalError):
-            await runner.start(NAME, SMALL, calibration_demo=True, **cast(Any, args))
-    run_id = await runner.start(NAME, SMALL, item_ids=["t1"], calibration_demo=True)
+            await start(runner, NAME, SMALL, calibration_demo=True, **cast(Any, args))
+    run_id = await start(runner, NAME, SMALL, item_ids=["t1"], calibration_demo=True)
     body = await load_draft_report(owner, run_id)
     assert body["status"] == "completed" and body["metrics"]["spent"]["tokens"] == 80
     breaker = BudgetCircuitBreaker(owner, tz=Settings().tz, ttl_seconds=600)
@@ -303,14 +314,14 @@ async def test_calibration_demo_measures_the_draft_scope(owner: AsyncEngine, mak
 
 async def test_demo_without_its_own_cap_is_refused(owner: AsyncEngine, make: Make) -> None:
     runner, script = await make(policies={"demo_temp": None})
-    run_id = await runner.start(NAME, SMALL, item_ids=["t1"], calibration_demo=True)
+    run_id = await start(runner, NAME, SMALL, item_ids=["t1"], calibration_demo=True)
     stop = (await load_draft_report(owner, run_id))["stop_report"]
     assert "demo_temp" in stop["reason"] and script.calls == 0
 
 
 async def test_mock_mode_never_writes_a_draft(owner: AsyncEngine, make: Make) -> None:
     runner, script = await make(llm_mode="mock")
-    run_id = await runner.start(NAME, SMALL)
+    run_id = await start(runner, NAME, SMALL)
     body = await load_draft_report(owner, run_id)
     assert (body["status"], body["stop_report"]["code"]) == ("failed", "MOCK_MODE")
     assert not body["metrics"]["is_measurement"] and script.calls == 0
@@ -319,7 +330,7 @@ async def test_mock_mode_never_writes_a_draft(owner: AsyncEngine, make: Make) ->
 
 async def test_scores_decide_the_verdict_and_are_audited(owner: AsyncEngine, make: Make) -> None:
     runner, _ = await make()
-    run_id = await runner.start(NAME, SMALL, item_ids=["t1"])
+    run_id = await start(runner, NAME, SMALL, item_ids=["t1"])
     base = dict.fromkeys(RUBRIC, 2)
     assert await score_draft(owner, run_id, "t1", 1, {**base, "party": 1}, "혼선") == "fail"
     assert await score_draft(owner, run_id, "t1", 1, {**base, "form": 1}, "고침") == "pass"
@@ -337,15 +348,15 @@ async def test_missing_citation_stops_before_any_call(owner: AsyncEngine, make: 
     for citation in ("statute:act:2026-01-02:제99조", "doc1:제9조", "doc2:제1조"):
         wrong = dataset(case("t1", issues=[{"title": "쟁점", "citations": [citation]}]))
         with pytest.raises(EvalError, match=re.escape(citation)):
-            await runner.start(NAME, wrong)
+            await start(runner, NAME, wrong)
     assert script.calls == 0
 
 
 async def test_estimate_covers_what_a_run_reserves(owner: AsyncEngine, make: Make) -> None:
     runner, script = await make()
-    estimate = await runner.estimate(SMALL.items)
+    estimate = await runner.estimate(SMALL.items, await current_config(owner))
     assert script.calls == 0 and await leftovers(owner) == [0, 0, 0]
-    await runner.start(NAME, SMALL)
+    await start(runner, NAME, SMALL)
     reserved = await rows(
         owner,
         "SELECT sum(reserved_input_tokens + reserved_output_tokens) AS total, "
@@ -363,7 +374,7 @@ async def test_cli_scores_and_reports_by_scenario(
     owner: AsyncEngine, make: Make, db_urls: dict[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:
     runner, _ = await make()
-    run_id = str(await runner.start(NAME, SMALL, item_ids=["t1"]))
+    run_id = str(await start(runner, NAME, SMALL, item_ids=["t1"]))
     settings = Settings(owner_database_url=db_urls["owner"])
     review = ["eval", "review", "--run", run_id, "--item", "t1", "--reason", "검수"]
     assert await cli([*review, "--scores", "2,2,2,1,1"], settings) == 0

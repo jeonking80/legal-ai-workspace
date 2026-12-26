@@ -42,6 +42,8 @@ from app.agents.drafts import (
 )
 from app.agents.entity_binding import FACTS, BindingError, to_aliases, unknown_tokens
 from app.agents.states import RUN_STEPS, STOPPED, DraftStatus, InvalidDraftStateError, check_move
+from app.aiconfig.config import AiConfig, load_config
+from app.aiconfig.templates import VERIFY_SYSTEM, Stage
 from app.citations.verifier import CitationVerifier
 from app.core.auth import CurrentUser, ForbiddenError
 from app.core.errors import AppError
@@ -99,6 +101,8 @@ class _Run:
     instruction: str | None
     revising: bool
     retries_left: int
+    config: AiConfig  # 초안을 만들 때의 버전을 끝까지 쓴다
+    retriever: HybridRetriever
     calls: int = 0
 
     @property
@@ -121,16 +125,21 @@ class LlmCall[T: BaseModel]:
 
     schema: type[T]
     tier: Literal["main", "light"]
-    system: str
+    stage: Stage | None  # None: 재검증. 지시문을 화면에서 고칠 수 없다.
     max_tokens: int
 
-    def request(self, prompt: str, *, step: str, billing: Billing, **kw: Any) -> LLMRequest:
+    def system(self, config: AiConfig) -> str:
+        return config.system(self.stage) if self.stage else VERIFY_SYSTEM
+
+    def request(
+        self, prompt: str, config: AiConfig, *, step: str, billing: Billing, **kw: Any
+    ) -> LLMRequest:
         return LLMRequest(
             purpose=billing.purpose,
             task_scope=billing.task_scope,
             step_name=step,
             tier=self.tier,
-            system=self.system,
+            system=self.system(config),
             messages=(Message(role="user", content=prompt),),
             max_output_tokens=self.max_tokens,
             response_schema=self.schema.model_json_schema(),
@@ -149,11 +158,11 @@ class Billing:
     task_id: str | None = None
 
 
-FACTS_CALL = LlmCall(StructuredFacts, "light", prompts.FACTS_SYSTEM, 4_000)
-ISSUES_CALL = LlmCall(IssueChecklist, "main", prompts.ISSUES_SYSTEM, 8_000)
+FACTS_CALL = LlmCall(StructuredFacts, "light", "facts", 4_000)
+ISSUES_CALL = LlmCall(IssueChecklist, "main", "issues", 8_000)
 # 추론까지 함께 센다. 더 늘리면 llm_request_timeout_seconds 안에 끝나지 않을 수 있다.
-DRAFT_CALL = LlmCall(GeneratedDraft, "main", prompts.DRAFT_SYSTEM, 20_000)
-VERIFY_CALL = LlmCall(PairVerdicts, "light", prompts.VERIFY_SYSTEM, 10_000)
+DRAFT_CALL = LlmCall(GeneratedDraft, "main", "draft", 20_000)
+VERIFY_CALL = LlmCall(PairVerdicts, "light", None, 10_000)
 
 
 class DraftWorkflowEngine:
@@ -216,6 +225,7 @@ class DraftWorkflowEngine:
                     f"지금 상태({row.status})에서는 실행할 단계가 없습니다"
                 )
             history = await _history(conn, draft_id)
+            config = await load_config(conn, row.config_id)
         results: dict[str, dict[str, Any]] = {}
         instruction, revising, retried = None, False, 0
         for past in history:
@@ -236,6 +246,8 @@ class DraftWorkflowEngine:
             instruction=instruction,
             revising=revising,
             retries_left=MAX_CALLS - _LLM_STEPS - retried,
+            config=config,
+            retriever=self._retriever.using(config.search),
         )
 
     async def _advance(self, run: _Run, outcome: _Outcome) -> dict[str, Any]:
@@ -287,6 +299,7 @@ class DraftWorkflowEngine:
                     attempt_no=run.attempt,
                     input_snapshot={
                         "prompt_version": prompts.PROMPT_VERSION,
+                        "config": run.config.version_tag,
                         **(input_snapshot or {}),
                     },
                     output_snapshot=output,
@@ -343,18 +356,18 @@ class DraftWorkflowEngine:
         precedents: set[uuid.UUID] = set()
         confident = False
         for query in queries:
-            encoded = await asyncio.to_thread(self._retriever.encode, query)
+            encoded = await asyncio.to_thread(run.retriever.encode, query)
             async with self._engine.connect() as conn:
                 # 첨부 문서는 따로 모두 넣으므로 공개 자료의 자리를 차지하지 않게 나눠 찾는다.
-                found = await self._retriever.search(conn, encoded)
+                found = await run.retriever.search(conn, encoded)
                 if documents:
-                    own = await self._retriever.search(conn, encoded, documents)
+                    own = await run.retriever.search(conn, encoded, documents)
                     if query != MANDATORY_RULE_QUERY:
-                        confident = confident or self._retriever.is_confident(own)
+                        confident = confident or run.retriever.is_confident(own)
                     for rank, chunk in enumerate(own.chunks, 1):
                         if not chunk.is_public:
                             private[chunk.chunk_id] = private.get(chunk.chunk_id, 0.0) + 1 / rank
-            if not self._retriever.is_confident(found):
+            if not run.retriever.is_confident(found):
                 continue
             confident = confident or query != MANDATORY_RULE_QUERY
             precedents |= {c.chunk_id for c in found.chunks if c.is_precedent}
@@ -366,7 +379,7 @@ class DraftWorkflowEngine:
                     best[chunk.chunk_id] = 1
                 best[chunk.chunk_id] = min(rank, best.get(chunk.chunk_id, rank))
                 scores[chunk.chunk_id] = scores.get(chunk.chunk_id, 0.0) + 1 / (
-                    self._retriever.config.rrf_k + rank
+                    run.retriever.config.rrf_k + rank
                 )
         if not confident:
             raise DraftStepError("LOW_RETRIEVAL_CONFIDENCE", "관련 자료를 찾지 못했습니다")
@@ -562,6 +575,7 @@ class DraftWorkflowEngine:
             result = await self._gateway.complete(
                 call.request(
                     prompt + (prompts.RETRY_NOTE if retry else ""),
+                    run.config,
                     step=run.step,
                     billing=self._billing,
                     task_id=self._billing.task_id or str(run.row.id),

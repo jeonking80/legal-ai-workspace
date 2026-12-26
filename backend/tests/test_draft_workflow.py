@@ -25,6 +25,7 @@ from app.agents.workflow import (
     _is_named,
     _named_articles,
 )
+from app.aiconfig.config import active_config
 from app.core.config import REPO_ROOT
 from app.llm.errors import ProviderError
 from app.qa.service import escape_tags
@@ -333,8 +334,8 @@ async def test_precedent_is_added_without_displacing_statutes(
 
 
 async def search(api: Api, question: str) -> list[RetrievedChunk]:
-    retriever = api.svc.qa.retriever
     async with api.svc.qa._engine.connect() as conn:
+        retriever = api.svc.qa.using(await active_config(conn)).retriever
         return (await retriever.search(conn, retriever.encode(question))).chunks
 
 

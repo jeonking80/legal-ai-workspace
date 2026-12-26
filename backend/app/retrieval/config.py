@@ -9,17 +9,22 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.core.model_files import PinnedModel
 
 
-class RetrievalConfig(BaseModel):
+class SearchParams(BaseModel):
+    """설정 버전마다 달라지는 값."""
+
     model_config = ConfigDict(extra="forbid")
-    version: str
-    embedding: PinnedModel
-    top_k: int = Field(gt=0)
-    rrf_k: int = Field(gt=0)
     context_chunks: int = Field(gt=0, le=8)
     precedent_chunks: int = Field(ge=0, le=4)
     precedent_margin: float = Field(ge=0, le=1)
     min_cosine: float = Field(ge=0, le=1)
     min_keyword_coverage: float = Field(ge=0, le=1)
+
+
+class RetrievalConfig(SearchParams):
+    version: str
+    embedding: PinnedModel
+    top_k: int = Field(gt=0)
+    rrf_k: int = Field(gt=0)
 
     # 일상어 형태소 → 법령 용어(legal_terms.yaml)
     legal_terms: Mapping[str, str]

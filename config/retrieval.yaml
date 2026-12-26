@@ -1,5 +1,7 @@
 # 검색 설정. 임계치는 evals/dev_tuning_10.json 과 짧은 질문 목록(tests/test_retrieval.py)으로만 조정한다
 # (시나리오 A 50문항으로 조정 금지).
+# context_chunks, precedent_*, min_* 는 DB 의 첫 설정 버전과 같은 값이고, 실행할 때는 DB 의 운영 버전이
+# 이 값을 덮어쓴다. 바꾸려면 평가 화면에서 새 버전을 만든다.
 version: "2"
 embedding:
   repo: intfloat/multilingual-e5-small

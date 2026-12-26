@@ -9,9 +9,11 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.aiconfig.config import AiConfig, load_config
 from app.citations.verifier import VerifiedAnswer
 from app.db.models import EvalRun, EvalRunItem
 from app.eval.base import (
@@ -20,6 +22,7 @@ from app.eval.base import (
     RunnerBase,
     corpus_hashes,
     dataset_json,
+    done_items,
     expected_spans,
     is_reviewed,
     load_run,
@@ -28,13 +31,14 @@ from app.eval.base import (
 )
 from app.eval.dataset import Dataset, Item, NormalItem
 from app.eval.grader import Grade, Span, abstain_stage, grade
+from app.eval.lock import EvalLock
 from app.eval.metrics import ItemResult, report
 from app.llm.catalog import ModelSpec, upper_bound_input_tokens
 from app.llm.errors import BudgetError, LLMGatewayError, PiiLeakBlockedError, ProviderError
 from app.llm.types import Purpose, TaskScope
 from app.qa.service import (
-    SYSTEM_PROMPT,
     GeneratedAnswer,
+    QaPipeline,
     QaService,
     abstained,
     answer_request,
@@ -49,7 +53,7 @@ class Estimate:
     """LLM 을 부르지 않고 미리 보는 값."""
 
     questions: int = 0
-    llm_calls: int = 0
+    calls: int = 0
     max_tokens: int = 0
     max_cost_usd: Decimal = Decimal(0)
     largest_request: int = 0
@@ -62,6 +66,8 @@ class Estimate:
 
 
 class EvalRunner(RunnerBase[Item]):
+    dataset_type = Dataset
+
     def __init__(
         self,
         engine: AsyncEngine,
@@ -73,34 +79,13 @@ class EvalRunner(RunnerBase[Item]):
         super().__init__(engine, spec, llm_mode, progress)
         self._qa = qa
 
-    async def _loop(self, run_id: uuid.UUID, resuming: bool) -> tuple[str, dict[str, Any] | None]:
-        async with self._engine.begin() as conn:
+    async def _loop(self, run_id: uuid.UUID, lock: EvalLock) -> tuple[str, dict[str, Any] | None]:
+        async with self._engine.connect() as conn:
             run = await load_run(conn, run_id)
-            if resuming:
-                # 장애로 답을 받지 못한 문항은 복구 뒤 다시 묻는다. 쓴 토큰은 원장에 남아 있다.
-                await conn.execute(
-                    delete(EvalRunItem).where(
-                        EvalRunItem.eval_run_id == run_id,
-                        EvalRunItem.error_tags == [ProviderError.code],
-                        EvalRunItem.human_verdict.is_(None),
-                    )
-                )
-            dataset = Dataset.model_validate(await dataset_json(conn, run.dataset_id))
-            items = dataset.select(run.item_ids)
+            qa = self._qa.using(await load_config(conn, run.config_id))
+            items = await self._items(conn, run)
             spans = await expected_spans(conn, _expected_ids(items))
-            done = {
-                (r.item_id, r.repeat_idx)
-                for r in await conn.execute(
-                    select(EvalRunItem.item_id, EvalRunItem.repeat_idx).where(
-                        EvalRunItem.eval_run_id == run_id
-                    )
-                )
-            }
-            await conn.execute(
-                update(EvalRun)
-                .where(EvalRun.id == run_id)
-                .values(status="running", stop_report=None, finished_at=None)
-            )
+            done = await done_items(conn, run_id)
         total = len(items) * run.repeat_count
         errors_in_a_row = 0
         for repeat_idx in range(run.repeat_count):
@@ -108,9 +93,10 @@ class EvalRunner(RunnerBase[Item]):
                 if (item.id, repeat_idx) in done:
                     continue
                 at = {"item_id": item.id, "repeat": repeat_idx + 1, "total": total}
-                found = await self._search(item.question)
+                await lock.check()
+                found = await self._search(qa, item.question)
                 try:
-                    generated = await self._qa.generate(
+                    generated = await qa.generate(
                         item.question,
                         found,
                         purpose=Purpose(run.purpose),
@@ -151,31 +137,33 @@ class EvalRunner(RunnerBase[Item]):
                     }
         return "completed", None
 
-    async def _search(self, question: str) -> RetrievalResult:
+    async def _search(self, qa: QaPipeline, question: str) -> RetrievalResult:
         query = await self._qa.encode(question)
         async with self._engine.connect() as conn:
-            return await self._qa.retriever.search(conn, query)
+            return await qa.retriever.search(conn, query)
 
     # ── 사전 점검(토큰 0) ───────────────────────────────────────────────────
 
-    async def estimate(self, items: Sequence[Item]) -> Estimate:
+    async def estimate(self, items: Sequence[Item], config: AiConfig) -> Estimate:
+        qa = self._qa.using(config)
         result = Estimate(questions=len(items))
         async with self._engine.connect() as conn:
             spans = await expected_spans(conn, _expected_ids(items))
         for item in items:
-            found = await self._search(item.question)
-            if not self._qa.retriever.is_confident(found):
+            found = await self._search(qa, item.question)
+            if not qa.retriever.is_confident(found):
                 result.abstained_early[item.kind].append(item.id)
                 continue
             req = answer_request(
                 item.question,
                 found.chunks,
+                qa.system,
                 purpose=Purpose.EVAL_SINGLE,
                 task_scope=TaskScope.EVAL_RUN,
                 task_id="estimate",
             )
             tokens = upper_bound_input_tokens(req)
-            result.llm_calls += 1
+            result.calls += 1
             result.max_tokens += tokens + req.max_output_tokens
             result.max_cost_usd += self._spec.cost(tokens, req.max_output_tokens)
             result.largest_request = max(result.largest_request, tokens + req.max_output_tokens)
@@ -187,11 +175,12 @@ class EvalRunner(RunnerBase[Item]):
 
     # ── DB ──────────────────────────────────────────────────────────────────
 
-    async def _config(self, conn: AsyncConnection) -> dict[str, Any]:
+    async def _config(self, conn: AsyncConnection, config: AiConfig) -> dict[str, Any]:
+        qa = self._qa.using(config)
         return {
-            "config_version": self._qa.config_version,
-            "retrieval": self._qa.retriever.config.model_dump(mode="json"),
-            "prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
+            "config_version": qa.engine_version,
+            "retrieval": qa.retriever.config.model_dump(mode="json"),
+            "prompt_sha256": hashlib.sha256(qa.system.encode()).hexdigest(),
             "provider": self._spec.provider,
             "model": self._spec.model,
             "effort": self._spec.effort,
@@ -202,7 +191,7 @@ class EvalRunner(RunnerBase[Item]):
         await expected_spans(conn, _expected_ids(items))
 
     async def _refresh(self, conn: AsyncConnection, run_id: uuid.UUID) -> None:
-        await _refresh_metrics(conn, run_id)
+        await refresh_metrics(conn, run_id)
 
     async def _save_item(
         self,
@@ -214,24 +203,34 @@ class EvalRunner(RunnerBase[Item]):
         result: Grade,
     ) -> None:
         answer, llm = generated.answer, generated.llm
+        values = {
+            "answer_json": {
+                "answer": answer.model_dump(mode="json"),
+                "answered_by": generated.answered_by,
+                "stop_reason": llm.stop_reason if llm else None,
+                "tokens": llm.input_tokens + llm.output_tokens if llm else 0,
+                "max_cosine": round(found.max_cosine, 4),
+                "keyword_coverage": round(found.keyword_coverage, 4),
+            },
+            "auto_verdict": result.verdict,
+            "citation_report": _citation_report(answer),
+            "error_tags": result.tags,
+        }
         async with self._engine.begin() as conn:
+            # 이어 할 때 다시 물은 문항은 앞서 남긴 실패를 새 답으로 바꾼다.
             await conn.execute(
-                insert(EvalRunItem).values(
+                insert(EvalRunItem)
+                .values(
                     id=uuid.uuid4(),
                     eval_run_id=run_id,
                     item_id=item.id,
                     repeat_idx=repeat_idx,
-                    answer_json={
-                        "answer": answer.model_dump(mode="json"),
-                        "answered_by": generated.answered_by,
-                        "stop_reason": llm.stop_reason if llm else None,
-                        "tokens": llm.input_tokens + llm.output_tokens if llm else 0,
-                        "max_cosine": round(found.max_cosine, 4),
-                        "keyword_coverage": round(found.keyword_coverage, 4),
-                    },
-                    auto_verdict=result.verdict,
-                    citation_report=_citation_report(answer),
-                    error_tags=result.tags,
+                    **values,
+                )
+                .on_conflict_do_update(
+                    index_elements=["eval_run_id", "item_id", "repeat_idx"],
+                    set_=values,
+                    where=EvalRunItem.human_verdict.is_(None),
                 )
             )
 
@@ -257,7 +256,7 @@ async def review(
         item_id,
         repeat,
         change=lambda _: {} if verdict is None else {"human_verdict": verdict},
-        refresh=_refresh_metrics,
+        refresh=refresh_metrics,
         tags=tags,
         reason=reason,
         actor=actor,
@@ -304,7 +303,7 @@ def _expected_ids(items: Sequence[Item]) -> set[str]:
     return {i for item in normal for group in item.citation_groups for i in group}
 
 
-async def _refresh_metrics(conn: AsyncConnection, run_id: uuid.UUID) -> None:
+async def refresh_metrics(conn: AsyncConnection, run_id: uuid.UUID) -> None:
     run = await load_run(conn, run_id)
     dataset = Dataset.model_validate(await dataset_json(conn, run.dataset_id))
     items = {i.id: i for i in dataset.items}

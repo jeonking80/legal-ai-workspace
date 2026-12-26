@@ -15,8 +15,8 @@ from app.db.models import EvalDataset, EvalRun, EvalRunItem
 from app.eval.compare import config_changes
 from app.eval.dataset import DatasetBase, DraftDataset, load_dataset
 from app.eval.drafts import RUBRIC
-from app.eval.drafts import _refresh_metrics as drafts_metrics
-from app.eval.runner import _refresh_metrics as answers_metrics
+from app.eval.drafts import refresh_metrics as drafts_metrics
+from app.eval.runner import refresh_metrics as answers_metrics
 from tests.helpers import rows
 from tests.test_api import Api, api  # noqa: F401
 from tests.test_eval import SMALL
@@ -118,16 +118,17 @@ async def seed(
     "sql",
     [
         "SELECT password_hash FROM users",
-        "SELECT * FROM documents",
-        "SELECT * FROM draft_runs",
         "SELECT detail_json FROM audit_logs",
         "DELETE FROM audit_logs",
         "UPDATE users SET role='admin'",
-        "UPDATE eval_run_items SET auto_verdict='pass'",
-        "UPDATE eval_run_items SET answer_json='{}'",
+        "UPDATE eval_run_items SET item_id='x'",
         "DELETE FROM eval_run_items",
-        "UPDATE eval_runs SET status='completed'",
-        "INSERT INTO eval_runs DEFAULT VALUES",
+        "UPDATE eval_runs SET config_id=NULL",
+        "DELETE FROM eval_runs",
+        "UPDATE prompt_search_configs SET prompts_json='{}'",
+        "DELETE FROM prompt_search_configs",
+        "UPDATE documents SET title='x'",
+        "UPDATE draft_runs SET approved_at=now()",
         "UPDATE eval_datasets SET items_json='{}'",
         "UPDATE eval_dataset_reviews SET correct=true",
         "DELETE FROM eval_dataset_reviews",

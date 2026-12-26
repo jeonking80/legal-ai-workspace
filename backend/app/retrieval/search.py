@@ -5,12 +5,13 @@ RRF 점수는 순위에만 쓴다. 보류 판단은 max_cosine 과 keyword_cover
 
 from __future__ import annotations
 
+import copy
 import math
 import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Self
 
 from sqlalchemy import ColumnElement, and_, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -23,7 +24,7 @@ from app.db.models import (
     DocumentChunk,
     EmbeddingSegment,
 )
-from app.retrieval.config import RetrievalConfig
+from app.retrieval.config import RetrievalConfig, SearchParams
 from app.retrieval.embedding import EmbeddingProvider
 from app.retrieval.keywords import KeywordTokenizer
 
@@ -83,6 +84,12 @@ class HybridRetriever:
         self._terms = {k: v.split() for k, v in config.legal_terms.items()}
         # 부사나 여러 형태소로 된 낱말은 토큰으로 나오지 않으므로 질문 글에서 직접 찾는다.
         self._phrases = [k for k in self._terms if len(k) > 1 and tokenizer.tokens(k) != [k]]
+
+    def using(self, params: SearchParams) -> Self:
+        """같은 모델과 사전을 쓰고 검색 수치만 바꾼 검색기."""
+        other = copy.copy(self)
+        other.config = self.config.model_copy(update=params.model_dump())
+        return other
 
     def encode(self, query: str) -> EncodedQuery:
         """CPU 작업. 작업 스레드에서 부른다."""

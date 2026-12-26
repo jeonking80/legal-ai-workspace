@@ -24,7 +24,11 @@ from app.agents.workflow import DraftWorkflowEngine
 from app.api.deps import SESSION_COOKIE, Services
 from app.core.auth import create_user
 from app.core.config import REPO_ROOT, Settings
+from app.eval.configs import ConfigConsole
 from app.eval.console import EvalConsole
+from app.eval.drafts import DraftEvalRunner
+from app.eval.launcher import EvalLauncher
+from app.eval.runner import EvalRunner
 from app.ingestion.documents import DocumentService
 from app.llm.types import LLMRequest, ProviderResponse
 from app.main import create_app
@@ -37,7 +41,7 @@ from app.retrieval.embedding import Segment
 from app.retrieval.indexer import Indexer
 from app.retrieval.keywords import KeywordTokenizer
 from app.retrieval.search import HybridRetriever
-from tests.helpers import breaker, events, gateway, rows, set_policies
+from tests.helpers import CLAUDE, breaker, events, gateway, rows, set_policies, set_search
 from tests.test_pii import engine as pii_engine
 
 PASSWORD = "correct-horse-battery"
@@ -186,13 +190,13 @@ async def api(
     embedder = FakeEmbedder()
     indexer = Indexer(embedder, TOKENIZER)
     await ingest_corpus(owner, write_corpus(tmp_path), indexer)
-    config = RetrievalConfig.load(REPO_ROOT / "config").model_copy(
-        update={"min_cosine": 0.99, "min_keyword_coverage": 0.3}
-    )
+    await set_search(owner, min_cosine=0.99)
+    config = RetrievalConfig.load(REPO_ROOT / "config")
     provider = AnswerProvider()
     store = EphemeralReviewStore()
     retriever = HybridRetriever(config, embedder, TOKENIZER)
     llm = gateway(runtime, provider)
+    eval_llm = gateway(console, provider)
     app = create_app()
     svc = Services(
         settings=Settings(),
@@ -203,11 +207,32 @@ async def api(
         qa=QaService(runtime, retriever, llm),
         workflow=DraftWorkflowEngine(runtime, retriever, llm),
         evals=EvalConsole(console, runtime, REPO_ROOT / "evals"),
+        configs=ConfigConsole(console, REPO_ROOT / "evals", config.top_k),
+        launcher=EvalLauncher(
+            console,
+            {
+                "answers": EvalRunner(
+                    console, QaService(console, retriever, eval_llm), CLAUDE, "live"
+                ),
+                "drafts": DraftEvalRunner(
+                    console,
+                    retriever,
+                    indexer,
+                    eval_llm,
+                    {"main": CLAUDE, "light": CLAUDE},
+                    "live",
+                ),
+            },
+            breaker(console),
+            REPO_ROOT / "evals",
+            live=True,
+        ),
         pii=lambda: pii_engine("홍길동", "김철수"),
     )
     app.state.services = svc
     harness = Api(app, svc, provider)
     yield harness
+    await svc.launcher.close()
     for client in harness.clients:
         await client.aclose()
 
@@ -255,9 +280,9 @@ async def test_login_cookie_logout(api: Api, owner: AsyncEngine) -> None:
     token = client.cookies[SESSION_COOKIE]
     stored = await rows(owner, "SELECT token_sha256 FROM user_sessions")
     assert token not in str(stored)
-    assert (await rows(owner, "SELECT password_hash FROM users"))[0]["password_hash"].startswith(
-        "$argon2id$"
-    )
+    assert (await rows(owner, "SELECT password_hash FROM users WHERE is_active"))[0][
+        "password_hash"
+    ].startswith("$argon2id$")
 
     assert (await client.post("/api/auth/logout")).status_code == 204
     client.cookies.set(SESSION_COOKIE, token)
@@ -540,8 +565,8 @@ async def test_decomposed_hangul_does_not_hide_names(
     assert res.json()["question_masked"] == "[질문:인물A]이 보증금 증액을 요구합니다"
 
 
-async def test_meaningless_question_abstains_without_llm(api: Api) -> None:
-    api.svc.qa.retriever.config = api.svc.qa.retriever.config.model_copy(update={"min_cosine": 0.0})
+async def test_meaningless_question_abstains_without_llm(api: Api, owner: AsyncEngine) -> None:
+    await set_search(owner, min_cosine=0.0)
     kim = await api.client("kim")
     for question in ("???", "경우", "[인물A]"):
         body = (await kim.post("/api/qa/ask", json={"question": question})).json()

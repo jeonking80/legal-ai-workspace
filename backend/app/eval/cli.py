@@ -10,15 +10,18 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.aiconfig.config import AiConfig, active_config, config_by_tag
 from app.core.config import Settings
-from app.eval.base import EvalError, load_run, scenario_of
+from app.eval.base import EvalError, RunnerBase, load_run, scenario_of
+from app.eval.build import answer_runner, draft_runner
 from app.eval.dataset import DRAFT_SCENARIOS, SCENARIOS, load_dataset, load_draft_dataset
 from app.eval.drafts import RUBRIC, DraftEvalRunner, load_draft_report, score_draft
+from app.eval.lock import EvalLock
 from app.eval.metrics import LABELS, TARGETS
+from app.eval.recovery import recover
 from app.eval.runner import EvalRunner, load_report, review
-from app.llm.catalog import ModelCatalog
+from app.llm.circuit_breaker import BudgetCircuitBreaker
 from app.llm.gateway import build_gateway
-from app.qa.service import QaService
 from app.retrieval.config import RetrievalConfig
 from app.retrieval.embedding import E5Embedding
 from app.retrieval.indexer import Indexer
@@ -42,6 +45,7 @@ def add_commands(groups: Any) -> None:
             "--dataset", default="scenario_a_50", choices=sorted(SCENARIOS | DRAFT_SCENARIOS)
         )
         parser.add_argument("--items", help="쉼표로 나눈 문항 ID(생략하면 전체)")
+        parser.add_argument("--config", help="설정 버전(예: v2). 생략하면 운영 중인 버전")
 
     targets(cmd.add_parser("estimate", help="LLM 을 부르지 않고 호출 수·최대 비용을 계산"))
     start = cmd.add_parser("run", help="평가 실행")
@@ -87,15 +91,16 @@ async def run_command(args: argparse.Namespace, engine: AsyncEngine, settings: S
         return await _run_drafts(args, engine, settings)
     runner = await asyncio.to_thread(build_runner, engine, settings)
     if args.command == "resume":
-        run_id = args.run
-        await runner.resume(run_id)
+        run_id = await _execute(args, engine, settings, runner)
     else:
         dataset = load_dataset(settings.evals_dir, args.dataset)
         ids = args.items.split(",") if args.items else None
         if args.command == "estimate":
-            e = await runner.estimate(dataset.select(ids) if ids else dataset.items)
+            e = await runner.estimate(
+                dataset.select(ids) if ids else dataset.items, await _config(args, engine)
+            )
             print(
-                f"문항 {e.questions}개, LLM 호출 {e.llm_calls}회(1회 실행 기준)\n"
+                f"문항 {e.questions}개, LLM 호출 {e.calls}회(1회 실행 기준)\n"
                 f"토큰 상한 {e.max_tokens:,} (한 요청 최대 {e.largest_request:,}), "
                 f"비용 상한 ${e.max_cost_usd:.2f}\n"
                 "상한은 입력을 바이트 수로, 출력을 최대치로 잡은 값이라 실제보다 크다.\n"
@@ -104,25 +109,21 @@ async def run_command(args: argparse.Namespace, engine: AsyncEngine, settings: S
                 f"정답 근거가 모델에 전달되지 않는 정상 문항: {_ids(e.unreachable)}"
             )
             return 0
-        run_id = await runner.start(
-            args.dataset,
-            dataset,
-            repeat=args.repeat,
-            item_ids=ids,
-            calibration_demo=args.calibration_demo,
-        )
+        run_id = await _execute(args, engine, settings, runner, dataset, ids)
     return await _show(engine, run_id, drafting=False)
 
 
 async def _run_drafts(args: argparse.Namespace, engine: AsyncEngine, settings: Settings) -> int:
     runner = await asyncio.to_thread(build_draft_runner, engine, settings)
     if args.command == "resume":
-        await runner.resume(args.run)
+        await _execute(args, engine, settings, runner)
         return await _show(engine, args.run, drafting=True)
     dataset = load_draft_dataset(settings.evals_dir, args.dataset)
     ids = args.items.split(",") if args.items else None
     if args.command == "estimate":
-        e = await runner.estimate(dataset.select(ids) if ids else dataset.items)
+        e = await runner.estimate(
+            dataset.select(ids) if ids else dataset.items, await _config(args, engine)
+        )
         item_id, tokens, cost = e.largest_draft
         print(
             f"초안 {e.drafts}건, LLM 호출 {e.calls}회(재시도 제외, 1회 실행 기준)\n"
@@ -135,14 +136,44 @@ async def _run_drafts(args: argparse.Namespace, engine: AsyncEngine, settings: S
             "실제 중단은 예산 상한이 맡는다."
         )
         return 0
-    run_id = await runner.start(
-        args.dataset,
-        dataset,
-        repeat=args.repeat,
-        item_ids=ids,
-        calibration_demo=args.calibration_demo,
-    )
+    run_id = await _execute(args, engine, settings, runner, dataset, ids)
     return await _show(engine, run_id, drafting=True)
+
+
+async def _config(args: argparse.Namespace, engine: AsyncEngine) -> AiConfig:
+    async with engine.connect() as conn:
+        return await (config_by_tag(conn, args.config) if args.config else active_config(conn))
+
+
+async def _execute(
+    args: argparse.Namespace,
+    engine: AsyncEngine,
+    settings: Settings,
+    runner: RunnerBase[Any],
+    dataset: Any = None,
+    ids: list[str] | None = None,
+) -> uuid.UUID:
+    """화면과 같은 순서: 잠금 → 죽은 실행 정리 → 기록 만들기(또는 이어 하기) → 실행."""
+    breaker = BudgetCircuitBreaker(
+        engine, tz=settings.tz, ttl_seconds=settings.reservation_ttl_seconds
+    )
+    async with EvalLock.hold(engine) as lock:
+        await recover(engine, breaker, lock)
+        if dataset is None:
+            run_id: uuid.UUID = args.run
+            await runner.begin_resume(lock, run_id)
+        else:
+            run_id = await runner.create_run(
+                lock,
+                args.dataset,
+                dataset,
+                config=await _config(args, engine),
+                repeat=args.repeat,
+                item_ids=ids,
+                calibration_demo=args.calibration_demo,
+            )
+        await runner.execute_run(run_id, lock)
+    return run_id
 
 
 async def _show(engine: AsyncEngine, run_id: uuid.UUID, *, drafting: bool) -> int:
@@ -181,37 +212,32 @@ async def _review(args: argparse.Namespace, engine: AsyncEngine, drafting: bool)
 def build_runner(engine: AsyncEngine, settings: Settings) -> EvalRunner:
     config = RetrievalConfig.load(settings.config_dir)
     embedder = E5Embedding.from_config(config.embedding, settings.models_dir)
-    qa = QaService(
-        engine,
-        HybridRetriever(config, embedder, KeywordTokenizer()),
-        build_gateway(settings, engine),
-    )
-    spec, _ = ModelCatalog.load(settings.config_dir / "models.yaml").route("main")
-    return EvalRunner(engine, qa, spec, settings.llm_mode, progress=print)
+    retriever = HybridRetriever(config, embedder, KeywordTokenizer())
+    return answer_runner(engine, settings, retriever, build_gateway(settings, engine), print)
 
 
 def build_draft_runner(engine: AsyncEngine, settings: Settings) -> DraftEvalRunner:
     config = RetrievalConfig.load(settings.config_dir)
     embedder = E5Embedding.from_config(config.embedding, settings.models_dir)
     tokenizer = KeywordTokenizer()
-    catalog = ModelCatalog.load(settings.config_dir / "models.yaml")
-    return DraftEvalRunner(
-        engine,
-        HybridRetriever(config, embedder, tokenizer),
-        Indexer(embedder, tokenizer),
-        build_gateway(settings, engine),
-        {"main": catalog.route("main")[0], "light": catalog.route("light")[0]},
-        settings.llm_mode,
-        progress=print,
-    )
+    retriever = HybridRetriever(config, embedder, tokenizer)
+    indexer = Indexer(embedder, tokenizer)
+    gateway = build_gateway(settings, engine)
+    return draft_runner(engine, settings, retriever, indexer, gateway, print)
 
 
 def _header(body: dict[str, Any]) -> list[str]:
     metrics = body["metrics"]
+    guessed = metrics["spent"].get("unconfirmed", {"calls": 0})
     lines = [
         f"평가 {body['run_id']} · 상태 {body['status']} · {body['llm_mode']} · {body['model']}",
         f"소비 {metrics['spent']['tokens']:,}토큰, ${metrics['spent']['estimated_cost_usd']}",
     ]
+    if guessed["calls"]:
+        lines.append(
+            f"※ 답을 받지 못한 호출 {guessed['calls']}회는 최대치로 추정해 "
+            f"${guessed['cost_usd']} 를 넣었습니다"
+        )
     if not metrics["is_measurement"]:
         lines.append("※ 모의(mock) 응답이거나 결과가 없어 품질 지표를 내지 않습니다(동작 확인용)")
     if not body["human_reviewed_dataset"]:

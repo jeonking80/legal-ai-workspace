@@ -310,6 +310,26 @@ class QaMessage(Base):
     created_at: Mapped[datetime] = _now()
 
 
+class PromptSearchConfig(Base):
+    """지시문의 업무 규칙과 검색 수치 한 벌. 저장한 내용은 고치지 않고 새 버전만 만든다."""
+
+    __tablename__ = "prompt_search_configs"
+    __table_args__ = (
+        CheckConstraint("NOT is_active OR activated_at IS NOT NULL", name="ck_config_activated"),
+        Index("uq_config_active", "is_active", unique=True, postgresql_where=text("is_active")),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    version_tag: Mapped[str] = mapped_column(Text, unique=True)
+    note: Mapped[str] = mapped_column(Text)
+    prompts_json: Mapped[dict[str, dict[str, str]]] = mapped_column(JSONB)
+    search_params_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    # 처음 운영한 때. 값이 있으면 평가 없이 되돌릴 수 있다.
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = _now()
+
+
 class EvalDataset(Base):
     """실행한 평가셋의 사본. 파일이 나중에 바뀌어도 무엇으로 채점했는지 남는다."""
 
@@ -336,6 +356,10 @@ class EvalRun(Base):
     dataset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("eval_datasets.id"))
     item_ids: Mapped[list[str]] = mapped_column(JSONB)
     config_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    # NULL: 설정 버전이 생기기 전의 실행
+    config_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("prompt_search_configs.id"))
+    # NULL: 운영자가 명령줄에서 시작함
+    triggered_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     purpose: Mapped[str] = mapped_column(Text)
     llm_mode: Mapped[str] = mapped_column(Text)
     provider: Mapped[str] = mapped_column(Text)
@@ -428,6 +452,8 @@ class DraftRun(Base):
     attached_doc_ids: Mapped[list[str]] = mapped_column(JSONB)
     facts_masked: Mapped[str] = mapped_column(Text)
     entity_binding_json: Mapped[dict[str, dict[str, str]]] = mapped_column(JSONB)
+    # NULL: 설정 버전이 생기기 전의 초안
+    config_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("prompt_search_configs.id"))
     status: Mapped[str] = mapped_column(Text)
     resume_step: Mapped[str | None] = mapped_column(Text)
     verified_content_sha256: Mapped[str | None] = mapped_column(CHAR(64))

@@ -21,6 +21,7 @@ from app.eval.base import EvalError
 from app.eval.cli import render
 from app.eval.dataset import SCENARIOS, AdversarialItem, Dataset, NormalItem, load_dataset
 from app.eval.grader import Grade, Span, abstain_stage, grade
+from app.eval.lock import EvalBusyError
 from app.eval.metrics import ItemResult, repeatability, report, summarize
 from app.eval.runner import EvalRunner, load_report, review
 from app.ingestion.legal_chunker import chunk_document
@@ -31,7 +32,17 @@ from app.retrieval.config import RetrievalConfig
 from app.retrieval.corpus import ingest_corpus, load_manifest
 from app.retrieval.indexer import Indexer
 from app.retrieval.search import HybridRetriever
-from tests.helpers import CLAUDE, events, gateway, rows, set_policies
+from tests.helpers import (
+    CLAUDE,
+    current_config,
+    events,
+    gateway,
+    resume,
+    rows,
+    set_policies,
+    set_search,
+    start,
+)
 from tests.test_api import TOKENIZER, AnswerProvider, FakeEmbedder, quote, write_corpus
 
 EVALS = REPO_ROOT / "evals"
@@ -366,9 +377,10 @@ Make = Callable[..., Awaitable[tuple[EvalRunner, AnswerProvider]]]
 async def make(owner: AsyncEngine, tmp_path: Path) -> Make:
     async def build(**kw: Any) -> tuple[EvalRunner, AnswerProvider]:
         await set_policies(owner, **kw.pop("policies", {}))
+        await set_search(owner, min_cosine=0.0)
         embedder = FakeEmbedder()
         await ingest_corpus(owner, write_corpus(tmp_path), Indexer(embedder, TOKENIZER))
-        config = RetrievalConfig.load(REPO_ROOT / "config").model_copy(update={"min_cosine": 0.0})
+        config = RetrievalConfig.load(REPO_ROOT / "config")
         provider = AnswerProvider()
 
         def respond(prompt: str) -> Any:
@@ -394,7 +406,7 @@ async def make(owner: AsyncEngine, tmp_path: Path) -> Make:
 
 async def test_run_records_results_and_never_reads_cache(owner: AsyncEngine, make: Make) -> None:
     runner, provider = await make()
-    run_id = await runner.start("dev_tuning_10", SMALL, repeat=3)
+    run_id = await start(runner, "dev_tuning_10", SMALL, repeat=3)
     assert len(provider.prompts) == 6  # 같은 질문이라도 매번 새로 부른다
 
     body = await load_report(owner, run_id)
@@ -409,19 +421,19 @@ async def test_run_records_results_and_never_reads_cache(owner: AsyncEngine, mak
     # 화면의 대화 기록과 섞이지 않는다.
     assert await rows(owner, "SELECT 1 FROM qa_messages") == []
 
-    await runner.start("dev_tuning_10", SMALL)
+    await start(runner, "dev_tuning_10", SMALL)
     assert len(await rows(owner, "SELECT 1 FROM eval_datasets")) == 1
     assert (await events(owner)).count("EVAL_DATASET_UPDATED") == 1
 
 
 async def test_budget_stop_reports_and_resumes(owner: AsyncEngine, make: Make) -> None:
     runner, provider = await make()
-    probe = await runner.estimate(SMALL.items)
-    assert provider.prompts == [] and probe.llm_calls == 2 and probe.unreachable == []
+    probe = await runner.estimate(SMALL.items, await current_config(owner))
+    assert provider.prompts == [] and probe.calls == 2 and probe.unreachable == []
     # 한 번은 되고 두 번째 예약에서 작업 상한에 걸리는 값
     await set_policies(owner, eval_run=probe.largest_request + 1)
 
-    run_id = await runner.start("dev_tuning_10", SMALL)
+    run_id = await start(runner, "dev_tuning_10", SMALL)
     body = await load_report(owner, run_id)
     assert body["status"] == "paused_budget"
     stop = body["stop_report"]
@@ -432,20 +444,20 @@ async def test_budget_stop_reports_and_resumes(owner: AsyncEngine, make: Make) -
     assert "중단 보고" in render(body)
 
     await set_policies(owner)
-    await runner.resume(run_id)
+    await resume(runner, run_id)
     assert len(provider.prompts) == 2  # 끝낸 문항은 다시 부르지 않는다
     body = await load_report(owner, run_id)
     assert body["status"] == "completed" and body["stop_report"] is None
     with pytest.raises(EvalError, match="이미 끝난"):
-        await runner.resume(run_id)
+        await resume(runner, run_id)
 
 
 async def test_resume_refuses_changed_configuration(owner: AsyncEngine, make: Make) -> None:
     runner, _ = await make(policies={"eval_run": 10})
-    run_id = await runner.start("dev_tuning_10", SMALL)
+    run_id = await start(runner, "dev_tuning_10", SMALL)
     runner._spec = CLAUDE.model_copy(update={"model": "other"})
     with pytest.raises(EvalError, match="바뀌어"):
-        await runner.resume(run_id)
+        await resume(runner, run_id)
 
 
 async def test_provider_failure_is_a_failed_item_without_fallback(
@@ -458,49 +470,48 @@ async def test_provider_failure_is_a_failed_item_without_fallback(
 
     down, backup = Down(), AnswerProvider()
     runner, _ = await make(claude=down, gemini=backup)
-    run_id = await runner.start("dev_tuning_10", SMALL)
+    run_id = await start(runner, "dev_tuning_10", SMALL)
     body = await load_report(owner, run_id)
     assert backup.prompts == []
     assert [i["verdict"] for i in body["not_passed"]] == ["fail", "fail"]
     assert body["metrics"]["repeats"][0]["adversarial_abstained"]["passed"] == 0
 
-    run_id = await runner.start("dev_tuning_10", SMALL, repeat=3)
+    run_id = await start(runner, "dev_tuning_10", SMALL, repeat=3)
     body = await load_report(owner, run_id)
     assert body["status"] == "failed" and body["stop_report"]["completed"] == 3
 
     # 장애가 풀리면 실패한 문항도 다시 묻는다.
     runner, provider = await make()
-    await runner.resume(run_id)
+    await resume(runner, run_id)
     body = await load_report(owner, run_id)
     assert body["status"] == "completed" and body["not_passed"] == []
     assert len(provider.prompts) == 6
 
 
-async def test_late_resume_keeps_completed_status(owner: AsyncEngine, make: Make) -> None:
-    """사전 검사를 통과한 뒤 다른 실행이 먼저 끝냈더라도 완료 상태를 덮어쓰지 않는다."""
+async def test_completed_run_cannot_be_resumed(owner: AsyncEngine, make: Make) -> None:
     runner, provider = await make()
-    run_id = await runner.start("dev_tuning_10", SMALL)
+    run_id = await start(runner, "dev_tuning_10", SMALL)
     with pytest.raises(EvalError, match="이미 끝난"):
-        await runner._execute(run_id, resuming=True)
+        await resume(runner, run_id)
     assert (await load_report(owner, run_id))["status"] == "completed"
     assert len(provider.prompts) == 2
 
 
 async def test_same_run_cannot_execute_twice(owner: AsyncEngine, make: Make) -> None:
     runner, provider = await make(policies={"eval_run": 10})
-    run_id = await runner.start("dev_tuning_10", SMALL)
+    run_id = await start(runner, "dev_tuning_10", SMALL)
     await set_policies(owner)
     results = await asyncio.gather(
-        runner.resume(run_id), runner.resume(run_id), return_exceptions=True
+        resume(runner, run_id), resume(runner, run_id), return_exceptions=True
     )
-    assert sorted(type(r) for r in results if r is not None) == [EvalError]
+    assert [type(r) for r in results if r is not None] == [EvalBusyError]
     assert len(provider.prompts) == 2
     assert (await load_report(owner, run_id))["status"] == "completed"
 
 
 async def test_live_call_disabled_stops_at_first_item(owner: AsyncEngine, make: Make) -> None:
     runner, _ = await make(claude=None)
-    run_id = await runner.start("dev_tuning_10", SMALL)
+    run_id = await start(runner, "dev_tuning_10", SMALL)
     body = await load_report(owner, run_id)
     assert (body["status"], body["stop_report"]["code"]) == ("failed", "LIVE_LLM_DISABLED")
     assert not body["metrics"]["is_measurement"]
@@ -508,7 +519,7 @@ async def test_live_call_disabled_stops_at_first_item(owner: AsyncEngine, make: 
 
 async def test_mock_run_shows_no_quality_numbers(owner: AsyncEngine, make: Make) -> None:
     runner, provider = await make(llm_mode="mock")
-    body = await load_report(owner, await runner.start("dev_tuning_10", SMALL))
+    body = await load_report(owner, await start(runner, "dev_tuning_10", SMALL))
     assert body["status"] == "completed" and provider.prompts == []
     assert not body["metrics"]["is_measurement"] and "%" not in render(body)
 
@@ -516,9 +527,9 @@ async def test_mock_run_shows_no_quality_numbers(owner: AsyncEngine, make: Make)
 async def test_calibration_demo_uses_demo_cap(owner: AsyncEngine, make: Make) -> None:
     pending = {"calibration_status": "pending", "max_tokens": None}
     runner, _ = await make(policies={"eval_run": pending, "daily": pending, "monthly": pending})
-    blocked = await load_report(owner, await runner.start("dev_tuning_10", SMALL))
+    blocked = await load_report(owner, await start(runner, "dev_tuning_10", SMALL))
     assert blocked["stop_report"]["code"] == "CALIBRATION_REQUIRED"
-    run_id = await runner.start("dev_tuning_10", SMALL, calibration_demo=True)
+    run_id = await start(runner, "dev_tuning_10", SMALL, calibration_demo=True)
     body = await load_report(owner, run_id)
     assert (body["status"], body["purpose"]) == ("completed", Purpose.CALIBRATION_DEMO)
 
@@ -526,7 +537,7 @@ async def test_calibration_demo_uses_demo_cap(owner: AsyncEngine, make: Make) ->
 async def test_human_verdict_overrides_and_is_audited(owner: AsyncEngine, make: Make) -> None:
     runner, provider = await make()
     provider.respond = lambda prompt: quote(prompt, "20분의 1의 금액을 초과", "한도가 있습니다")
-    run_id = await runner.start("dev_tuning_10", SMALL, item_ids=["n1"])
+    run_id = await start(runner, "dev_tuning_10", SMALL, item_ids=["n1"])
     before = await load_report(owner, run_id)
     assert before["metrics"]["repeats"][0]["pending_review"] == ["n1"]
     assert before["metrics"]["repeats"][0]["normal_accuracy"]["passed"] == 0
@@ -546,6 +557,6 @@ async def test_missing_expected_citation_stops_before_any_call(
     raw = SMALL.model_dump()
     raw["items"][0]["expected_citation_ids"] = ["statute:act:2026-01-02:제99조"]
     with pytest.raises(EvalError, match="제99조"):
-        await runner.start("dev_tuning_10", Dataset.model_validate(raw))
+        await start(runner, "dev_tuning_10", Dataset.model_validate(raw))
     assert provider.prompts == []
     assert await rows(owner, "SELECT status FROM eval_runs") == []
