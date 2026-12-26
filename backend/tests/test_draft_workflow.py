@@ -262,17 +262,26 @@ async def test_every_query_gets_its_best_source(api: Api, monkeypatch: pytest.Mo
 
 
 async def test_article_named_in_a_query_is_recognized(api: Api) -> None:
-    named = _named_articles("민법 제654조 및 제615조, 주택임대차보호법 제6조의3 갱신요구")
-    act = "주택임대차보호법"
-    assert named == {("민법", "제654조"), ("민법", "제615조"), (act, "제6조의3")}
-    assert not _named_articles("차임 연체와 계약 해지")
+    act, decree = "주택임대차보호법", "주택임대차보호법 시행령"
+
+    def named(query: str) -> set[tuple[str, str]]:
+        return _named_articles(query, {"민법", act, decree})
+
+    assert named("민법 제654조 및 제615조, 주택임대차보호법 제6조의3 갱신요구") == {
+        ("민법", "제654조"),
+        ("민법", "제615조"),
+        (act, "제6조의3"),
+    }
+    assert named("주택임대차보호법시행령 제8조") == {(decree, "제8조")}
+    assert named("민법상 적법한 해지 방법 제640조") == {("민법", "제640조")}
+    assert not named("차임 연체와 계약 해지")
     chunk = next(
         c
         for c in await search(api, "차임이나 보증금 증액청구 한도")
         if c.title == act and any(":제7조" in u.canonical_id for u in c.units)
     )
-    assert _is_named(chunk, _named_articles("주택임대차보호법 제7조 증액"))
-    assert not _is_named(chunk, _named_articles("민법 제7조"))
+    assert _is_named(chunk, {(act, "제7조")})
+    assert not _is_named(chunk, {("민법", "제7조")} | named("제7조"))
     addenda = replace(chunk.units[0], canonical_id="statute:x:2026-01-02:부칙9:제7조")
     assert not _is_named(replace(chunk, units=[addenda]), {(act, "제7조")})
 

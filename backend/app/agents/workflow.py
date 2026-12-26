@@ -9,7 +9,7 @@ import asyncio
 import contextlib
 import re
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
@@ -60,7 +60,6 @@ MAX_SOURCES = 15
 # 계약 조항을 다루려면 강행규정을 늘 함께 봐야 하는데, 조항 내용으로는 잘 찾아지지 않는다.
 MANDATORY_RULE_QUERY = "법에 위반된 약정으로 임차인에게 불리한 것은 효력이 없다"
 MANDATORY_RULES = 2  # 주택임대차보호법과 민법에 하나씩 있어 둘 다 앞자리에 둔다
-_LAW_OR_ARTICLE = re.compile(r"([가-힣]+법(?: ?시행령)?)|(제\d+조(?:의\d+)?)")
 MAX_PRECEDENTS = 3  # 조문 자리를 빼앗지 않게 따로 센다
 # 첨부 문서는 검색 순위와 상관없이 넣는다. 순위로 고르면 보증금·기간 같은 조항이 법령에 밀려 빠진다.
 MAX_ATTACHED_BYTES = 24_000
@@ -360,7 +359,7 @@ class DraftWorkflowEngine:
             confident = confident or query != MANDATORY_RULE_QUERY
             precedents |= {c.chunk_id for c in found.chunks if c.is_precedent}
             # 조문을 적어 찾았는데 그 조문을 인용한 다른 조문이 1위가 되기도 한다.
-            named = _named_articles(query)
+            named = _named_articles(query, {c.title for c in found.chunks})
             for rank, chunk in enumerate(found.chunks, 1):
                 mandatory = query == MANDATORY_RULE_QUERY and rank <= MANDATORY_RULES
                 if mandatory or _is_named(chunk, named):
@@ -689,13 +688,16 @@ def _labels(run: _Run) -> dict[str, str]:
     return {key: f"문서{n}" for n, key in enumerate(run.row.attached_doc_ids, 1)}
 
 
-def _named_articles(query: str) -> set[tuple[str, str]]:
-    """`민법 제654조 및 제615조` → {(민법, 제654조), (민법, 제615조)}"""
+def _named_articles(query: str, titles: Iterable[str]) -> set[tuple[str, str]]:
+    """`민법 제654조 및 제615조` → {(민법, 제654조), (민법, 제615조)}. titles: 찾은 법령의 이름"""
+    # 이름이 긴 법부터 견준다. `방법`·`불법` 같은 낱말을 법으로 읽지 않게 찾은 이름만 쓴다.
+    laws = {t.replace(" ", ""): t for t in sorted(titles, key=len, reverse=True)}
+    names = "|".join(r"\s*".join(map(re.escape, name)) for name in laws)
     named, law = set(), ""
-    for name, article in _LAW_OR_ARTICLE.findall(query):
+    for name, article in re.findall(rf"({names})|(제\d+조(?:의\d+)?)", query):
         if name:
-            law = name
-        else:
+            law = laws["".join(name.split())]
+        elif article:
             named.add((law, article))
     return named
 

@@ -10,7 +10,7 @@ from app.agents.content import DraftContent, Issue
 from app.qa.service import escape_tags, render_sources
 from app.retrieval.search import RetrievedChunk
 
-PROMPT_VERSION = "draft-v6"
+PROMPT_VERSION = "draft-v7"
 DOC_NAMES = {"notice": "내용증명", "review_opinion": "계약 검토 의견서"}
 
 _COMMON = """\
@@ -74,7 +74,7 @@ VERIFY_SYSTEM = f"""\
 <pairs> 의 claim 마다 evidence 에 붙은 구절이 claim 을 뒷받침하는지 n 별로 판정합니다.
 evidence 만 보고, 배경지식은 쓰지 않습니다.
 source 는 프로그램이 확인한 snippet 의 출처입니다. claim 에 적힌 문서 이름, 조항 번호, 사건번호,
-선고일은 source 와 견주고, 내용은 snippet 으로 판정합니다. 문서 이름·조항·사건번호가 snippet 에
+선고일은 source 와 견주고, 내용은 snippet 으로 판정합니다. 이것들이 snippet 에
 없다는 것은 흠이 아닙니다. 가리키는 조항이 source 와 다르면 SUPPORTED 가 아닙니다.
 - SUPPORTED: snippet 이 claim 의 내용을 직접 뒷받침합니다. 같은 claim 에 evidence 가 여럿이면
   모두 이어 읽습니다. 합쳐서 claim 전체를 뒷받침하고 이 snippet 이 그 일부를 맡으면 이것입니다.
@@ -82,8 +82,8 @@ source 는 프로그램이 확인한 snippet 의 출처입니다. claim 에 적�
   뒷받침하지 않습니다. 애매하면 이것입니다.
 - CONTRADICTED: snippet 과 claim 이 함께 참일 수 없습니다(반대 결론, 다른 수치·기간·주체, 빠뜨린
   예외). 내용이 모자라기만 하면 INSUFFICIENT 입니다.
-모든 n 을 하나도 빠뜨리지 말고 판정합니다. reason 에 claim 과 견준 결과를 한 문장으로 먼저 적고,
-verdict 는 그 reason 과 같은 결론으로 고릅니다.
+모든 n 을 하나도 빠뜨리지 말고 판정합니다. reason 에 claim 과 견준 결과를 한국어 한 문장으로
+먼저 적고, verdict 는 그 reason 과 같은 결론으로 고릅니다.
 {_COMMON}"""
 
 RETRY_NOTE = "\n\n앞선 응답이 정해진 형식에 맞지 않았습니다. 스키마에 맞는 JSON 만 출력하세요."
