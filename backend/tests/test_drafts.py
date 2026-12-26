@@ -138,6 +138,9 @@ def test_moves_follow_the_design() -> None:
     for stopped in (S.PAUSED_BUDGET, S.FAILED):
         for step in RUN_STEPS:
             assert [t for t in S if ok(stopped, t, step)] == [step]
+        # 돌아갈 단계가 잘못 기록돼도 승인·검토 단계로는 건너뛸 수 없다.
+        for wrong in set(S) - set(RUN_STEPS):
+            assert not any(ok(stopped, t, wrong) for t in S)
 
 
 def test_content_hash_ignores_key_order_only() -> None:
@@ -337,6 +340,76 @@ async def test_reviewer_cannot_approve_own_or_others_draft(api: Api, owner: Asyn
         await conn.execute(text("UPDATE users SET role='practitioner' WHERE name='kim'"))
     assert (await kim.post(f"{url}/approve", json=body)).status_code == 403
     assert (await kim.get(url)).status_code == 403
+
+
+async def test_database_only_accepts_run_steps_as_resume_point(
+    api: Api, owner: AsyncEngine
+) -> None:
+    await make_draft(await api.client("kim"))
+    sql = "UPDATE draft_runs SET status='PAUSED_BUDGET', resume_step=:s"
+    for step in (*set(S) - set(RUN_STEPS), None):
+        async with owner.connect() as conn:
+            with pytest.raises(DBAPIError, match="ck_draft_resume"):
+                await conn.execute(text(sql), {"s": step})
+    async with owner.connect() as conn:
+        for step in RUN_STEPS:
+            await conn.execute(text(sql), {"s": step})
+
+
+async def test_reject_checks_permission_before_reading_the_feedback(
+    api: Api, owner: AsyncEngine
+) -> None:
+    kim, rev = await api.client("kim"), await api.client("rev")
+    body = {"feedback": "홍길동 부분을 다시 써 주세요"}
+
+    async def code(draft_id: object) -> str:
+        res = await rev.post(f"/api/drafts/{draft_id}/reject", json=body)
+        return str(res.json()["code"])
+
+    assert await code(uuid.uuid4()) == "DRAFT_NOT_FOUND"
+    assert await code(await make_draft(rev)) == "SELF_APPROVAL_FORBIDDEN"
+    draft_id = await make_draft(kim)
+    assert await code(draft_id) == "REVIEWER_NOT_ASSIGNED"
+    me = {"reviewer_id": await user_id(owner, "rev")}
+    assert (await kim.post(f"/api/drafts/{draft_id}/assign-reviewer", json=me)).status_code == 204
+    assert await code(draft_id) == "INVALID_STATE"
+    await make_pending(owner, draft_id)
+    assert await code(draft_id) == "PII_CONFIRMATION_REQUIRED"
+
+
+async def test_long_feedback_can_be_checked_then_masked(api: Api, owner: AsyncEngine) -> None:
+    kim, rev = await api.client("kim"), await api.client("rev")
+    draft_id = await make_draft(kim)
+    await make_pending(owner, draft_id)
+    url = f"/api/drafts/{draft_id}"
+    me = {"reviewer_id": await user_id(owner, "rev")}
+    assert (await rev.post(f"{url}/assign-reviewer", json=me)).status_code == 204
+    checked = await rev.post("/api/pii/check", json={"text": "가 " * 900 + "홍길동의 의무"})
+    assert checked.status_code == 200, checked.text
+    body = {"feedback": checked.json()["text"], "pii_spans": checked.json()["spans"]}
+    assert (await rev.post(f"{url}/reject", json=body)).status_code == 204
+    stored = (await rows(owner, "SELECT reviewer_feedback_masked FROM draft_runs"))[0]
+    assert stored["reviewer_feedback_masked"].endswith("[의견:인물A]의 의무")
+    assert (
+        await (await api.client("root")).post("/api/pii/check", json={"text": "가"})
+    ).status_code == 403
+
+
+async def test_problems_are_reported_before_matching(api: Api) -> None:
+    kim, lee = await api.client("kim"), await api.client("lee")
+    body = {"doc_type": "notice", "facts": "[케이스:임대인1]이 보증금을 돌려주지 않는다"}
+    draft = (await kim.post("/api/drafts", json=body)).json()
+    res = await kim.post(f"/api/drafts/{draft['draft_id']}/preview", json={"spans": []})
+    assert (res.status_code, res.json()["code"]) == (422, "RESERVED_TOKEN_IN_TEXT")
+    # 첨부 권한이 없으면 개인정보 탐지 모델을 돌리기 전에 막는다.
+    document = (await confirm(kim, await upload(kim))).json()["document_id"]
+
+    def unavailable() -> Any:
+        raise AssertionError("탐지를 먼저 실행했다")
+
+    object.__setattr__(api.svc, "pii", unavailable)
+    res = await lee.post("/api/drafts", json={**body, "document_ids": [document]})
+    assert res.status_code == 403
 
 
 async def test_reject_feedback_is_masked(api: Api, owner: AsyncEngine) -> None:

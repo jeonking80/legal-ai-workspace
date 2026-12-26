@@ -71,18 +71,23 @@ def _check_case_alias(alias: str, kind: PiiKind) -> None:
         raise BindingError(f"{kind.value} 가명에 쓸 수 없는 별칭입니다")
 
 
+def check_reserved(sources: Sequence[BindingSource]) -> None:
+    for source in sources:
+        if _ALIAS_LIKE.search(source.text):
+            raise ReservedTokenError(
+                f"{source.label}에 별칭으로 쓰는 표기([케이스:…] 등)가 이미 들어 있습니다"
+            )
+
+
 def bind(
     sources: Sequence[BindingSource], chosen: Mapping[str, Mapping[str, str]]
 ) -> dict[str, dict[str, str]]:
     """출처별 {문서 가명: 별칭}. chosen 은 사용자가 정한 것만 담는다."""
     if set(chosen) - {s.key for s in sources}:
         raise BindingError("이 초안에 없는 문서의 매칭이 들어 있습니다")
+    check_reserved(sources)
     bound: dict[str, dict[str, str]] = {}
     for source in sources:
-        if _ALIAS_LIKE.search(source.text):
-            raise ReservedTokenError(
-                f"{source.label}에 별칭으로 쓰는 표기([케이스:…] 등)가 이미 들어 있습니다"
-            )
         tokens = tokens_in(source.text)
         picks = chosen.get(source.key, {})
         if set(picks) - tokens.keys():

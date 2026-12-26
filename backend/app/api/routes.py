@@ -181,6 +181,28 @@ async def ask(body: AskBody, user: WorkerDep, svc: ServicesDep) -> QaResult:
     return await svc.qa.ask(user, question, body.document_ids, body.session_id)
 
 
+# ── 개인정보 확인 ────────────────────────────────────────────────────────────
+
+
+class PiiCheckBody(_Body):
+    text: Annotated[
+        str,
+        BeforeValidator(lambda v: normalize(v) if isinstance(v, str) else v),
+        Field(min_length=1, max_length=10_000),
+    ]
+
+
+@router.post("/pii/check")
+async def check_text_pii(body: PiiCheckBody, _: WorkerDep, svc: ServicesDep) -> dict[str, Any]:
+    """반려 의견·초안 수정처럼 질문보다 긴 글의 확인 창에 쓴다. 저장하지 않는다."""
+
+    def detect() -> list[PiiSpan]:
+        return svc.pii().detect(body.text)
+
+    # 구간 위치는 함께 돌려주는 text(정규화된 글) 기준이다.
+    return {"text": body.text, "spans": _spans(await asyncio.to_thread(detect))}
+
+
 # ── 서면 초안 ────────────────────────────────────────────────────────────────
 
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -199,12 +221,14 @@ class DraftBody(_Body):
 
 @router.post("/drafts")
 async def create_draft(body: DraftBody, user: WorkerDep, svc: ServicesDep) -> dict[str, Any]:
-    def detect() -> list[PiiSpan]:
-        return svc.pii().detect(body.facts)
-
-    spans = await asyncio.to_thread(detect)
-    session = await svc.drafts.create(user, body.doc_type, body.facts, spans, body.document_ids)
-    return {"draft_id": session.id, "facts": session.original_text, "spans": _spans(spans)}
+    session = await svc.drafts.create(
+        user, body.doc_type, body.facts, body.document_ids, lambda text: svc.pii().detect(text)
+    )
+    return {
+        "draft_id": session.id,
+        "facts": session.original_text,
+        "spans": _spans(session.text_spans),
+    }
 
 
 class DraftSpansBody(_Body):
@@ -285,6 +309,7 @@ class RejectBody(_Body):
 async def reject_draft(
     draft_id: uuid.UUID, body: RejectBody, user: ReviewerDep, svc: ServicesDep
 ) -> None:
+    await svc.drafts.check_rejectable(user, draft_id)
     pii = await asyncio.to_thread(svc.pii)
     confirmed = None if body.pii_spans is None else [s.to_span() for s in body.pii_spans]
     feedback = await prepare_text(pii, body.feedback, confirmed, "의견")

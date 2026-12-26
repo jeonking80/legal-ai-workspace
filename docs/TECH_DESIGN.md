@@ -529,12 +529,14 @@ stateDiagram-v2
 | 7.2 문항 스키마 | `expected_conclusion_polarity` 에 `not_applicable`(예/아니요가 아닌 질문, 극성 검사 생략) 추가. `expected_citation_ids` 의 배열 원소는 그중 하나만 인용하면 되는 대체 근거. `category`, `reference_answer`, `human_reviewed` 추가. |
 | 7.2 채점 | 필수 인용은 ID 문자열이 아니라 인용 구절이 기대한 단위 안에 있는지로 판정한다. 응답 잘림·형식·공급자 오류로 생긴 보류는 통과가 아니다. 모의 실행은 `abstain` 이며 측정값으로 쓰지 않는다. |
 
-#### D. Phase 2 구현 정합화 (REVIEWER 검토 전 제안)
+#### D. Phase 2 구현 정합화 (구현 리뷰에서 승인된 차이)
 
 | 본문 | 실제 구현 |
 | --- | --- |
 | 4.1 `INPUT_FACTS`·`PII_REVIEW_AND_BINDING` | DB 상태로 저장하지 않는다. 사실관계 원문은 `EphemeralReviewStore`(메모리)에만 있고, 검수·매칭을 확정해야 같은 id 의 `draft_runs` 가 `FACT_STRUCTURING` 으로 생긴다. |
 | 6.4 `POST /api/drafts/{id}/preview` 추가 | 가린 결과와 매칭할 가명을 저장 없이 돌려준다. 확정할 때 `facts_sha256` 이 다르면 `409`(가릴 곳이 바뀌면 `[인물A]` 의 대상도 바뀐다). |
+| 6.4 `POST /api/pii/check` 추가 | 반려 의견·초안 수정용 개인정보 확인(최대 1만 자). 질문용 `qa/check-pii` 는 600자까지다. |
+| 6.2 관리자 열람 | 관리자가 초안 상세를 볼 때도 `ADMIN_UPLOADED_DOC_VIEWED` 를 `target_type="draft"` 로 남긴다. |
 | 6.4 `GET /api/reviewers` 추가 | 배정할 수 있는 검토자의 id·이름만 돌려준다. |
 | 3.3 별칭 | 케이스 별칭은 정해진 역할 이름 + 번호만 받는다(자유 입력이면 실명이 들어갈 수 있다). 본문에 이미 `[케이스:…]` 같은 표기가 있으면 `422`. |
 | 6.4 `assign-reviewer` | 작성자는 승인 전까지 언제든 배정한다. 검토자는 **승인 대기 중인 미배정 초안을 스스로 맡는 것만** 된다. 배정은 첨부 문서 열람 권한을 주기 때문이다. |

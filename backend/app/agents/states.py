@@ -56,6 +56,9 @@ _MOVES: dict[DraftStatus, frozenset[DraftStatus]] = {
 def check_move(current: str, target: DraftStatus, resume_step: str | None = None) -> None:
     """멈춘 초안은 멈춘 바로 그 단계로만 돌아간다(건너뛰기·처음부터 재호출 방지)."""
     status = DraftStatus(current)
-    allowed = target == resume_step if status in STOPPED else target in _MOVES[status]
+    if status in STOPPED:
+        allowed = target in RUN_STEPS and target == resume_step
+    else:
+        allowed = target in _MOVES[status]
     if not allowed:
         raise InvalidDraftStateError(f"지금 상태({status})에서는 할 수 없는 작업입니다")

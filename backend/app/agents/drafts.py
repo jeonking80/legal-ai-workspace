@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -14,7 +15,7 @@ from sqlalchemy import and_, insert, or_, select, update
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from app.agents.entity_binding import FACTS, FACTS_LABEL, BindingSource, bind
+from app.agents.entity_binding import FACTS, FACTS_LABEL, BindingSource, bind, check_reserved
 from app.agents.states import DraftStatus, InvalidDraftStateError, check_move
 from app.core.audit import write_audit
 from app.core.auth import CurrentUser, ForbiddenError
@@ -86,12 +87,13 @@ class DraftService:
         user: CurrentUser,
         doc_type: DraftType,
         facts: str,
-        spans: list[PiiSpan],
         document_ids: Sequence[uuid.UUID],
+        detect: Callable[[str], list[PiiSpan]],
     ) -> ReviewSession:
         """원문은 메모리에만 둔다. 검수를 확정해야 같은 id 의 초안이 DB 에 생긴다."""
         async with self._engine.connect() as conn:
             private = await check_selectable(conn, user, document_ids)
+        spans = await asyncio.to_thread(detect, facts)
         return self._store.create(
             user.id,
             text=facts,
@@ -110,6 +112,7 @@ class DraftService:
         facts = mask(session.original_text, spans).text
         async with self._engine.connect() as conn:
             sources = await _sources(conn, facts, session.context.document_ids)
+        check_reserved(sources)
         return {
             "facts_masked": facts,
             "facts_sha256": _sha256(facts),
@@ -202,7 +205,7 @@ class DraftService:
                     DraftStep.created_at,
                 )
                 .where(DraftStep.draft_run_id == draft_id)
-                .order_by(DraftStep.created_at)
+                .order_by(DraftStep.created_at, DraftStep.attempt_no, DraftStep.id)
             )
             return {
                 **row._mapping,
@@ -259,6 +262,11 @@ class DraftService:
             )
             await _audit(conn, user, draft_id, "DRAFT_APPROVED", content_sha256=expected_sha256)
 
+    async def check_rejectable(self, user: CurrentUser, draft_id: uuid.UUID) -> None:
+        """의견을 검사하기 전에 권한·상태 오류부터 알린다. 저장할 때 잠그고 다시 확인한다."""
+        async with self._engine.connect() as conn:
+            await self._for_decision(conn, user, draft_id, DraftStatus.REJECTED, lock=False)
+
     async def reject(self, user: CurrentUser, draft_id: uuid.UUID, feedback_masked: str) -> None:
         async with self._engine.begin() as conn:
             await self._for_decision(conn, user, draft_id, DraftStatus.REJECTED)
@@ -272,11 +280,16 @@ class DraftService:
 
     @staticmethod
     async def _for_decision(
-        conn: AsyncConnection, user: CurrentUser, draft_id: uuid.UUID, target: DraftStatus
+        conn: AsyncConnection,
+        user: CurrentUser,
+        draft_id: uuid.UUID,
+        target: DraftStatus,
+        *,
+        lock: bool = True,
     ) -> Row[Any]:
         if user.role != "reviewer":
             raise ForbiddenError("검토자만 할 수 있습니다")
-        row = await _load(conn, draft_id, lock=True)
+        row = await _load(conn, draft_id, lock=lock)
         if row.author_id == user.id:
             raise SelfApprovalError("자기가 쓴 초안은 승인하거나 반려할 수 없습니다")
         if row.reviewer_id is None:

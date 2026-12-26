@@ -43,7 +43,9 @@ def upgrade() -> None:
             name="ck_draft_status",
         ),
         sa.CheckConstraint(
-            "(status IN ('PAUSED_BUDGET','FAILED')) = (resume_step IS NOT NULL)",
+            "(status IN ('PAUSED_BUDGET','FAILED')) = (resume_step IS NOT NULL) AND "
+            "(resume_step IS NULL OR resume_step IN ('FACT_STRUCTURING','RETRIEVAL',"
+            "'ISSUE_CHECKLIST','DRAFT_GENERATION','INDEPENDENT_VERIFICATION'))",
             name="ck_draft_resume",
         ),
         sa.CheckConstraint("reviewer_id <> author_id", name="ck_draft_self_review"),
