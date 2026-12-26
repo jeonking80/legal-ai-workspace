@@ -14,7 +14,7 @@ from app.core.config import Settings
 from app.eval.base import EvalError, load_run, scenario_of
 from app.eval.dataset import DRAFT_SCENARIOS, SCENARIOS, load_dataset, load_draft_dataset
 from app.eval.drafts import RUBRIC, DraftEvalRunner, load_draft_report, score_draft
-from app.eval.metrics import TARGETS
+from app.eval.metrics import LABELS, TARGETS
 from app.eval.runner import EvalRunner, load_report, review
 from app.llm.catalog import ModelCatalog
 from app.llm.gateway import build_gateway
@@ -25,13 +25,6 @@ from app.retrieval.indexer import Indexer
 from app.retrieval.keywords import KeywordTokenizer
 from app.retrieval.search import HybridRetriever
 
-LABELS = {
-    "overall": "전체 통과율",
-    "normal_answered": "정상 문항 응답률",
-    "normal_accuracy": "정상 문항 정답률",
-    "adversarial_abstained": "적대적 문항 보류율",
-    "citation_match": "인용 원문 일치율",
-}
 STAGES = {
     "retrieval": "검색 단계(토큰 0)",
     "model": "모델",

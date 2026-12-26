@@ -24,6 +24,7 @@ from app.agents.workflow import DraftWorkflowEngine
 from app.api.deps import SESSION_COOKIE, Services
 from app.core.auth import create_user
 from app.core.config import REPO_ROOT, Settings
+from app.eval.console import EvalConsole
 from app.ingestion.documents import DocumentService
 from app.llm.types import LLMRequest, ProviderResponse
 from app.main import create_app
@@ -169,7 +170,9 @@ class Api:
 
 
 @pytest.fixture
-async def api(owner: AsyncEngine, runtime: AsyncEngine, tmp_path: Path) -> AsyncIterator[Api]:
+async def api(
+    owner: AsyncEngine, runtime: AsyncEngine, console: AsyncEngine, tmp_path: Path
+) -> AsyncIterator[Api]:
     await set_policies(owner)
     for name, role in (
         ("kim", "practitioner"),
@@ -199,6 +202,7 @@ async def api(owner: AsyncEngine, runtime: AsyncEngine, tmp_path: Path) -> Async
         drafts=DraftService(runtime, store),
         qa=QaService(runtime, retriever, llm),
         workflow=DraftWorkflowEngine(runtime, retriever, llm),
+        evals=EvalConsole(console, runtime, REPO_ROOT / "evals"),
         pii=lambda: pii_engine("홍길동", "김철수"),
     )
     app.state.services = svc

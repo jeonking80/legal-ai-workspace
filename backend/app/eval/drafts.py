@@ -38,7 +38,6 @@ from app.agents.workflow import (
     DraftWorkflowEngine,
     LlmCall,
 )
-from app.core.audit import write_audit
 from app.core.auth import CurrentUser
 from app.db.models import (
     Document,
@@ -50,13 +49,16 @@ from app.db.models import (
     User,
 )
 from app.eval.base import (
-    OPERATOR,
+    LOCAL,
+    Actor,
     EvalError,
     RunnerBase,
     corpus_hashes,
     dataset_json,
     expected_spans,
+    is_reviewed,
     load_run,
+    record_judgment,
     spent,
 )
 from app.eval.dataset import DatasetBase, DraftDataset, DraftItem
@@ -529,48 +531,38 @@ async def score_draft(
     run_id: uuid.UUID,
     item_id: str,
     repeat: int,
-    scores: Mapping[str, int],
+    scores: Mapping[str, int] | None,
     reason: str,
-) -> Literal["pass", "fail"]:
-    if scores.keys() != RUBRIC.keys() or not all(0 <= s <= MAX_SCORE for s in scores.values()):
-        raise EvalError(f"점수는 {', '.join(RUBRIC.values())} 순서로 0~{MAX_SCORE} 다섯 개입니다")
-    verdict: Literal["pass", "fail"] = "pass" if pass_by_rubric(scores) else "fail"
-    async with engine.begin() as conn:
-        row = (
-            await conn.execute(
-                select(EvalRunItem.id, EvalRunItem.answer_json, EvalRunItem.rubric_scores)
-                .where(
-                    EvalRunItem.eval_run_id == run_id,
-                    EvalRunItem.item_id == item_id,
-                    EvalRunItem.repeat_idx == repeat - 1,
-                )
-                .with_for_update()
-            )
-        ).one_or_none()
-        if row is None:
-            raise EvalError("해당 문항의 결과가 없습니다")
+    *,
+    tags: Sequence[str] | None = None,
+    actor: Actor = LOCAL,
+) -> Literal["pass", "fail"] | None:
+    """루브릭 점수를 남긴다. scores=None 이면 오류 분류만 바꾼다."""
+    verdict: Literal["pass", "fail"] | None = None
+    if scores is not None:
+        if scores.keys() != RUBRIC.keys() or not all(0 <= s <= MAX_SCORE for s in scores.values()):
+            axes = ", ".join(RUBRIC.values())
+            raise EvalError(f"점수는 {axes} 순서로 0~{MAX_SCORE} 다섯 개입니다")
+        verdict = "pass" if pass_by_rubric(scores) else "fail"
+
+    def change(row: Any) -> dict[str, Any]:
+        if scores is None:
+            return {}
         if row.answer_json["draft"] is None:
             raise EvalError("초안이 만들어지지 않은 문항은 채점할 수 없습니다")
-        await conn.execute(
-            update(EvalRunItem)
-            .where(EvalRunItem.id == row.id)
-            .values(rubric_scores=dict(scores), human_verdict=verdict)
-        )
-        await write_audit(
-            conn,
-            "EVAL_HUMAN_VERDICT_RECORDED",
-            actor_role=OPERATOR,
-            target_type="eval_run_item",
-            target_id=str(row.id),
-            detail={
-                "item_id": item_id,
-                "before": row.rubric_scores,
-                "after": dict(scores),
-                "verdict": verdict,
-                "reason": reason,
-            },
-        )
-        await _refresh_metrics(conn, run_id)
+        return {"rubric_scores": dict(scores), "human_verdict": verdict}
+
+    await record_judgment(
+        engine,
+        run_id,
+        item_id,
+        repeat,
+        change=change,
+        refresh=_refresh_metrics,
+        tags=tags,
+        reason=reason,
+        actor=actor,
+    )
     return verdict
 
 
@@ -625,6 +617,7 @@ async def load_draft_report(engine: AsyncEngine, run_id: uuid.UUID) -> dict[str,
         run = await load_run(conn, run_id)
         dataset = DraftDataset.model_validate(await dataset_json(conn, run.dataset_id))
         rows = await _results(conn, run_id)
+        reviewed = await is_reviewed(conn, dataset)
     items = {i.id: i for i in dataset.items}
     return {
         "run_id": str(run.id),
@@ -632,7 +625,7 @@ async def load_draft_report(engine: AsyncEngine, run_id: uuid.UUID) -> dict[str,
         "purpose": run.purpose,
         "llm_mode": run.llm_mode,
         "model": run.model,
-        "human_reviewed_dataset": dataset.human_reviewed,
+        "human_reviewed_dataset": reviewed,
         "stop_report": run.stop_report,
         "metrics": run.metrics_json,
         "items": [

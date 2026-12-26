@@ -9,6 +9,13 @@ from typing import Any
 
 from app.eval.grader import AbstainStage, Verdict
 
+LABELS = {
+    "overall": "전체 통과율",
+    "normal_answered": "정상 문항 응답률",
+    "normal_accuracy": "정상 문항 정답률",
+    "adversarial_abstained": "적대적 문항 보류율",
+    "citation_match": "인용 원문 일치율",
+}
 TARGETS = {
     "normal_answered": 0.90,
     "normal_accuracy": 0.85,

@@ -369,8 +369,28 @@ class EvalRunItem(Base):
     citation_report: Mapped[dict[str, Any]] = mapped_column(JSONB)
     human_verdict: Mapped[str | None] = mapped_column(Text)
     error_tags: Mapped[list[str]] = mapped_column(JSONB)
+    # 사람이 붙인 오류 분류. 자동 태그(error_tags)와 섞지 않는다.
+    human_tags: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     # 시나리오 B: 사람이 매긴 축별 점수(0~2)
     rubric_scores: Mapped[dict[str, int] | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime] = _now()
+
+
+class EvalDatasetReview(Base):
+    """정답지 검수 기록(추가 전용). 문항 내용이 바뀌면 해시가 달라져 다시 검수해야 한다."""
+
+    __tablename__ = "eval_dataset_reviews"
+    __table_args__ = (
+        CheckConstraint("correct OR note <> ''", name="ck_eval_review_note"),
+        Index("ix_eval_reviews_item", "item_sha256", "id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    dataset_name: Mapped[str] = mapped_column(Text)
+    item_id: Mapped[str] = mapped_column(Text)
+    item_sha256: Mapped[str] = mapped_column(CHAR(64))
+    correct: Mapped[bool] = mapped_column(Boolean)
+    note: Mapped[str] = mapped_column(Text)
+    reviewer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = _now()
 
 

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from sqlalchemy import func, insert, select, update
@@ -13,13 +14,37 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.audit import write_audit
 from app.core.errors import AppError
-from app.db.models import CitationUnitRow, Document, EvalDataset, EvalRun, TokenUsageLedger
+from app.db.models import (
+    CitationUnitRow,
+    Document,
+    EvalDataset,
+    EvalDatasetReview,
+    EvalRun,
+    EvalRunItem,
+    TokenUsageLedger,
+)
 from app.eval.dataset import DRAFT_SCENARIOS, SCENARIOS, DatasetBase, ItemBase
 from app.eval.grader import Span
 from app.llm.catalog import ModelSpec
 from app.llm.types import Purpose
 
 OPERATOR = "local_operator"
+HUMAN_TAGS = {
+    "hallucination": "환각",
+    "omission": "누락",
+    "over_abstention": "과잉 보류",
+    "wrong_citation": "잘못된 인용",
+    "other": "기타",
+}
+
+
+@dataclass(frozen=True)
+class Actor:
+    role: str = OPERATOR
+    id: uuid.UUID | None = None
+
+
+LOCAL = Actor()
 
 
 class EvalError(AppError):
@@ -235,3 +260,82 @@ async def spent(conn: AsyncConnection, task_ids: Iterable[str]) -> dict[str, Any
         )
     ).one()
     return {"tokens": int(tokens), "estimated_cost_usd": str(cost)}
+
+
+# ── 사람 판정과 정답지 검수 ──────────────────────────────────────────────────
+
+
+async def record_judgment(
+    engine: AsyncEngine,
+    run_id: uuid.UUID,
+    item_id: str,
+    repeat: int,
+    *,
+    change: Callable[[Any], dict[str, Any]],
+    refresh: Callable[[AsyncConnection, uuid.UUID], Awaitable[None]],
+    tags: Sequence[str] | None,
+    reason: str,
+    actor: Actor,
+) -> None:
+    """판정·점수·오류 분류를 남기고 지표를 다시 계산한다. tags=None 이면 분류는 그대로 둔다."""
+    if unknown := set(tags or ()) - HUMAN_TAGS.keys():
+        raise EvalError(f"없는 오류 분류: {', '.join(sorted(unknown))}")
+    async with engine.begin() as conn:
+        # 두 사람이 동시에 판정하면 서로의 변경이 빠진 지표가 남으므로 실행 단위로 줄을 세운다.
+        locked = select(EvalRun.id).where(EvalRun.id == run_id).with_for_update()
+        if await conn.scalar(locked) is None:
+            raise EvalError("평가 실행 기록을 찾을 수 없습니다")
+        row = (
+            await conn.execute(
+                select(EvalRunItem)
+                .where(
+                    EvalRunItem.eval_run_id == run_id,
+                    EvalRunItem.item_id == item_id,
+                    EvalRunItem.repeat_idx == repeat - 1,
+                )
+                .with_for_update()
+            )
+        ).one_or_none()
+        if row is None:
+            raise EvalError("해당 문항의 결과가 없습니다")
+        values = change(row)
+        if tags is not None:
+            values["human_tags"] = [t for t in HUMAN_TAGS if t in tags]
+        if not values:
+            raise EvalError("바꿀 내용이 없습니다")
+        await conn.execute(update(EvalRunItem).where(EvalRunItem.id == row.id).values(values))
+        await write_audit(
+            conn,
+            "EVAL_HUMAN_VERDICT_RECORDED",
+            actor_role=actor.role,
+            actor_id=actor.id,
+            target_type="eval_run_item",
+            target_id=str(row.id),
+            detail={
+                "item_id": item_id,
+                "repeat": repeat,
+                "auto": row.auto_verdict,
+                "before": {k: getattr(row, k) for k in values},
+                "after": values,
+                "reason": reason,
+            },
+        )
+        await refresh(conn, run_id)
+
+
+async def latest_reviews(conn: AsyncConnection, hashes: Iterable[str]) -> dict[str, Any]:
+    """문항 해시별 마지막 검수."""
+    rows = await conn.execute(
+        select(EvalDatasetReview)
+        .distinct(EvalDatasetReview.item_sha256)
+        .where(EvalDatasetReview.item_sha256.in_(list(hashes)))
+        .order_by(EvalDatasetReview.item_sha256, EvalDatasetReview.id.desc())
+    )
+    return {r.item_sha256: r for r in rows}
+
+
+async def is_reviewed(conn: AsyncConnection, dataset: DatasetBase[Any]) -> bool:
+    """모든 문항의 정답을 사람이 맞다고 확인했는가."""
+    hashes = {i.sha256 for i in dataset.items}
+    reviews = await latest_reviews(conn, hashes)
+    return len(reviews) == len(hashes) and all(r.correct for r in reviews.values())

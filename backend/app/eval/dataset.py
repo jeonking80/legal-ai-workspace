@@ -15,9 +15,18 @@ from app.citations.verifier import Polarity
 from app.ingestion.documents import UploadType
 
 
+def _sha256(model: BaseModel) -> str:
+    body = json.dumps(model.model_dump(mode="json"), ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
 class ItemBase(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     id: str
+
+    @property
+    def sha256(self) -> str:
+        return _sha256(self)
 
 
 class _Item(ItemBase):
@@ -61,6 +70,7 @@ class DatasetBase[I: ItemBase](BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     description: str
     version: str
+    # 쓰지 않는다(검수 결과는 eval_dataset_reviews 에 있다). 지우면 앞선 실행과 해시가 달라진다.
     human_reviewed: bool = False
     items: list[I] = Field(min_length=1)
 
@@ -72,8 +82,7 @@ class DatasetBase[I: ItemBase](BaseModel):
 
     @property
     def sha256(self) -> str:
-        body = json.dumps(self.model_dump(mode="json"), ensure_ascii=False, sort_keys=True)
-        return hashlib.sha256(body.encode()).hexdigest()
+        return _sha256(self)
 
     def select(self, ids: list[str]) -> list[I]:
         by_id = {i.id: i for i in self.items}

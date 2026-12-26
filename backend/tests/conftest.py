@@ -85,7 +85,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 
 @pytest.fixture(scope="session")
 def db_urls() -> Iterator[dict[str, str]]:
-    """임시 DB + 분리된 두 계정을 만들고 실제 마이그레이션을 app_owner 로 적용한다."""
+    """임시 DB + 분리된 세 계정을 만들고 실제 마이그레이션을 app_owner 로 적용한다."""
     import asyncio
 
     with admin_url() as admin:
@@ -108,6 +108,7 @@ def db_urls() -> Iterator[dict[str, str]]:
                 admin,
                 role.format("app_owner"),
                 role.format("app_runtime"),
+                role.format("app_console"),
                 f"CREATE DATABASE {db}",
             )
         )
@@ -117,7 +118,7 @@ def db_urls() -> Iterator[dict[str, str]]:
                 db_admin.render_as_string(hide_password=False),
                 "CREATE EXTENSION IF NOT EXISTS vector",
                 "GRANT USAGE, CREATE ON SCHEMA public TO app_owner",
-                "GRANT USAGE ON SCHEMA public TO app_runtime",
+                "GRANT USAGE ON SCHEMA public TO app_runtime, app_console",
             )
         )
         base = db_admin.set(drivername="postgresql+asyncpg")
@@ -126,7 +127,7 @@ def db_urls() -> Iterator[dict[str, str]]:
             name: base.set(username=f"app_{name}", password=password).render_as_string(
                 hide_password=False
             )
-            for name in ("owner", "runtime")
+            for name in ("owner", "runtime", "console")
         }
         subprocess.run(
             [sys.executable, "-m", "alembic", "upgrade", "head"],
@@ -147,7 +148,8 @@ async def owner(db_urls: dict[str, str]) -> AsyncIterator[AsyncEngine]:
         await conn.execute(
             text(
                 "TRUNCATE users, budget_policies, token_reservations, token_usage_ledger, "
-                "llm_response_cache, audit_logs, eval_datasets RESTART IDENTITY CASCADE"
+                "llm_response_cache, audit_logs, eval_datasets, eval_dataset_reviews "
+                "RESTART IDENTITY CASCADE"
             )
         )
     await seed_policies(engine, load_policies(REPO_ROOT / "config" / "budget.yaml"))
@@ -159,5 +161,13 @@ async def owner(db_urls: dict[str, str]) -> AsyncIterator[AsyncEngine]:
 async def runtime(owner: AsyncEngine, db_urls: dict[str, str]) -> AsyncIterator[AsyncEngine]:
     """API 서버와 같은 최소 권한 계정. 게이트웨이 테스트는 이 계정으로 돈다."""
     engine = create_async_engine(db_urls["runtime"], pool_size=10)
+    yield engine
+    await engine.dispose()
+
+
+@pytest.fixture
+async def console(owner: AsyncEngine, db_urls: dict[str, str]) -> AsyncIterator[AsyncEngine]:
+    """평가 화면의 계정."""
+    engine = create_async_engine(db_urls["console"])
     yield engine
     await engine.dispose()

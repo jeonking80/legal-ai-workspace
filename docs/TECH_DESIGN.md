@@ -17,7 +17,7 @@
 | **PDF 파서** | **`pypdfium2`** (Apache-2.0 / BSD-3-Clause) 기본 + **`pypdf`** (BSD) 보조 | AGPL-3.0 네트워크 카피레프트 리스크가 있는 패키지를 배제하고 허용적(Permissive) 라이선스 파서로 통일. |
 | **Frontend UI** | **`Next.js 16 (App Router, TypeScript)`** · `Tailwind CSS` · `shadcn/ui` | 공식 지원 정책상 직전 메이저 보안 지원 종료(2027-01-31)에 대비해 LTS가 2028년 말까지 연장된 Next.js 16 채택. 현업 법률 워크스페이스 UI 구축에 적합. |
 | **DB · 벡터 · 키워드** | `PostgreSQL 16` + `pgvector` (Docker Compose 로컬 구동) | 관계형 데이터·벡터·키워드를 단일 DB 트랜잭션으로 통합. **초기 코퍼스 규모에서는 근사 인덱스 없이 정확 코사인 검색(Sequential Scan) 사용**(대규모 확장 시점, 예: 세그먼트 50,000건 초과 시 근사 인덱스 전환 검토). |
-| **DB 계정 분리** | `app_owner` (마이그레이션 전용) vs `app_runtime` (런타임 전용) | `app_runtime` 계정에 `audit_logs`·`token_usage_ledger`의 `UPDATE`/`DELETE` 권한을 원천 회수해 Append-only 무결성을 DB 수준에서 보장. |
+| **DB 계정 분리** | `app_owner` (마이그레이션 전용) vs `app_runtime` (런타임 전용) vs `app_console` (평가 화면 전용, 0008) | `app_runtime` 계정에 `audit_logs`·`token_usage_ledger`의 `UPDATE`/`DELETE` 권한을 원천 회수해 Append-only 무결성을 DB 수준에서 보장. |
 | **한국어 키워드 토크나이저** | `kiwipiepy` (경량 로컬 형태소 분석 + 조문 패턴 정규식 보조) | 색인/질의 시 형태소·조문번호 토큰을 공백 분리해 `tsvector`(GIN 인덱스)에 저장 후 RRF 결합(순위 산정 전용). |
 | **Embedding** | `EmbeddingProvider` 추상화 — 기본값 **로컬 CPU 다국어 임베딩** (`intfloat/multilingual-e5-small`, 384차원, 최대 512토큰) | 외부 전송 0 · API 비용 0 · 결정론적 재현성. **`"query: "` / `"passage: "` 접두어 필수**, **Parent-Child 세그먼트(≤450토큰) 분할로 잘림 방지**. Phase 1 `Recall@K` 기준 미달 시 장문(8,192토큰) 로컬 모델(`BAAI/bge-m3`) 비교 전환. *외부 임베딩 API는 인터페이스만 정의하고 구현은 보류.* |
 | **PII 탐지** | **규칙/정규식 + 로컬 한국어 NER 혼합** (비-LLM, 외부 API 호출 0) | 1차 결정론적 정규식 + 체크섬 + Allowlist(생년월일 제외) / 2차 경량 로컬 한국어 NER. **선정 기준: 허용적 라이선스(비-AGPL) · 메모리 상한 · CPU 지연 · 리비전 해시 고정**. NER 미설치·로드 실패 시 업로드 차단(Fail-closed). |
@@ -395,9 +395,11 @@ stateDiagram-v2
 | P2 | `POST /api/drafts/{id}/run` | 워크플로우 실행/`resume_step` 기반 재개(`PAUSED_BUDGET`/`FAILED` 포함) | 작성자, 배정 `reviewer` |
 | P2 | `POST /api/drafts/{id}/edit` · `/revise` | 직접 수정(`USER_EDITING` → 재검증 강제) / AI 수정 요청(조건부 PII 검사) | 작성자 |
 | P2 | `POST /api/drafts/{id}/approve` · `/reject` | 최종 승인(3자 해시 검증, 자가 승인 `403`, 미배정 `409`) / 반려 | **배정된 `reviewer` 전용** |
-| P3 | `GET/POST/PUT /api/evals/datasets` | 평가셋 조회/변경(감사 로그 필수) | 조회 전체 / 변경 **`reviewer`** |
+| P3 | `GET /api/evals/datasets` · `GET /api/evals/datasets/{name}` · `POST /api/evals/datasets/{name}/items/{item_id}/review` | 평가셋 조회, 정답지 검수 기록(감사 로그 필수). 문항은 `evals/*.json` 에서만 고친다 | 조회 전체 / 검수 **`reviewer`** |
 | P3 | `GET/POST/PUT /api/configs` | 프롬프트·검색 설정 버전 관리(감사 로그 필수) | 조회 전체 / 변경 **`reviewer`** |
-| P3 | `POST /api/evals/runs` · `GET /api/evals/runs/compare` | Eval 실행(모든 실호출 `eval_*` 응답 캐시 읽기 Bypass) · A/B 비교 | **`reviewer`** |
+| P3 | `GET /api/evals/runs` · `/runs/{id}` · `/runs/{id}/items/{item_id}` · `/runs/compare` | 평가 결과 조회, A/B 비교(문항·반복 횟수가 다르거나 끝나지 않은 실행은 `409`) | 조회 전체 |
+| P3 | `POST /api/evals/runs/{id}/items/{item_id}/judgment` | 사람 판정·루브릭 점수·오류 분류(감사 로그 필수) | **`reviewer`** |
+| P3 | `POST /api/evals/runs` | Eval 실행(모든 실호출 `eval_*` 응답 캐시 읽기 Bypass). 3-2 에서 만든다 | **`reviewer`** |
 | P3 | `GET /api/admin/audit-logs` | 감사 로그 필터·페이지네이션 조회 | **`admin`** |
 | P3 | `GET/PUT /api/admin/pii-rules` | PII 정규식·Allowlist 규칙 관리 | **`admin`** |
 | P3 | `PUT /api/admin/budget/policies` · `POST /api/admin/budget/unlock` | 상한 조정 및 해제(`new_limit` 또는 `one_time_override_tokens` 필수) | **`admin`** *(P1~2 CLI 대행)* |
@@ -567,3 +569,15 @@ stateDiagram-v2
 
 **알려진 한계**: 준용 조문을 따라가는 검색이 없다(예: 민법 제654조 → 제616조). 표준계약서 `별지1` 의 인용 단위가 커서 인용
 위치 판정이 느슨하다. 로그인 시도 제한과 nonce 기반 CSP 는 배포 전에 넣어야 한다.
+
+#### E. Phase 3 구현 정합화
+
+| 본문 | 실제 구현 |
+| --- | --- |
+| 6.1 `app_console` | 평가 화면만 쓰는 DB 계정(0008). 평가 표 조회, 판정 열(`human_verdict`·`human_tags`·`rubric_scores`)과 `eval_runs.metrics_json` 변경, `eval_dataset_reviews`·`audit_logs` 추가만 된다. 사용자는 id·이름만 읽는다. 계정이 없으면 마이그레이션이 이유를 알리고 멈춘다. |
+| 6.1 `eval_dataset_reviews` 추가 | 정답지 검수 기록(추가 전용). 평가셋이 아니라 **문항**의 해시(`item_sha256`)에 묶어, 문항 하나를 고쳐도 나머지 검수는 남는다. 같은 문항은 마지막 기록을 쓴다. 틀림에는 메모가 꼭 있어야 한다. |
+| 6.1 `eval_run_items.human_tags` 추가 | 사람이 붙인 오류 분류. 자동 태그(`error_tags`)와 섞지 않는다. |
+| 7.2 `human_reviewed` | 쓰지 않는다. 보고서의 검수 여부는 모든 문항의 마지막 검수가 `맞음` 인지로 정한다. 해시가 바뀌지 않게 필드만 남겼다. |
+| 6.2 감사 이벤트 | `EVAL_DATASET_REVIEWED` 추가. 화면의 판정은 `EVAL_HUMAN_VERDICT_RECORDED` 에 실제 검토자의 id 와 바꾸기 전후 값을 남긴다. CLI 판정은 지금처럼 `local_operator` 다. |
+| 6.4 비교 | 문항별로 통과 횟수를 먼저 보고, 같으면 루브릭 총점으로 좋아짐·나빠짐을 가린다. 어느 쪽이든 판정 대기가 있으면 `판정 대기` 로 따로 센다. 여러 번 돌린 실행은 모든 회차를 합친 건수로 비율을 낸다. |
+| 6.4 판정·검수 메모 | 저장 전에 개인정보를 검사한다. 이름처럼 보이는 말은 사람이 확인하면 저장되고, 번호 형식은 확인해도 막는다. |

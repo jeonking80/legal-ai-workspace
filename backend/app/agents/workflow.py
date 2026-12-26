@@ -691,7 +691,7 @@ def _labels(run: _Run) -> dict[str, str]:
 def _named_articles(query: str, titles: Iterable[str]) -> set[tuple[str, str]]:
     """`민법 제654조 및 제615조` → {(민법, 제654조), (민법, 제615조)}. titles: 찾은 법령의 이름"""
     # 이름이 긴 법부터 견준다. `방법`·`불법` 같은 낱말을 법으로 읽지 않게 찾은 이름만 쓴다.
-    laws = {t.replace(" ", ""): t for t in sorted(titles, key=len, reverse=True)}
+    laws = {"".join(t.split()): t for t in sorted(titles, key=len, reverse=True)}
     names = "|".join(r"\s*".join(map(re.escape, name)) for name in laws)
     named, law = set(), ""
     for name, article in re.findall(rf"({names})|(제\d+조(?:의\d+)?)", query):

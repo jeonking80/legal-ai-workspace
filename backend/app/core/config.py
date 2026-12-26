@@ -16,6 +16,8 @@ class Settings(BaseSettings):
 
     app_env: Literal["development", "test", "production"] = "development"
     database_url: str = "postgresql+asyncpg://app_runtime@127.0.0.1:5432/legal_ai"
+    # 평가 화면 전용. 일반 업무 코드의 계정(app_runtime)에는 평가 표 권한이 없다.
+    console_database_url: str = "postgresql+asyncpg://app_console@127.0.0.1:5432/legal_ai"
     owner_database_url: str = "postgresql+asyncpg://app_owner@127.0.0.1:5432/legal_ai"
 
     llm_mode: Literal["mock", "replay", "live"] = "mock"

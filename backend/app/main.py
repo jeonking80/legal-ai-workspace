@@ -19,9 +19,11 @@ from starlette.formparsers import MultiPartParser
 from app.agents.drafts import DraftService
 from app.agents.workflow import DraftWorkflowEngine
 from app.api.deps import Services
+from app.api.evals import router as evals_router
 from app.api.routes import MAX_REQUEST_BYTES, router
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.eval.console import EvalConsole
 from app.ingestion.documents import DocumentService
 from app.llm.circuit_breaker import BudgetCircuitBreaker
 from app.llm.errors import BudgetError, LLMGatewayError
@@ -73,6 +75,7 @@ async def _purge_loop(documents: DocumentService) -> None:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = Settings()
     engine = create_async_engine(settings.database_url)
+    console = create_async_engine(settings.console_database_url)
     config = RetrievalConfig.load(settings.config_dir)
     embedder = await asyncio.to_thread(
         E5Embedding.from_config, config.embedding, settings.models_dir
@@ -92,6 +95,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         drafts=DraftService(engine, store),
         qa=QaService(engine, retriever, gateway),
         workflow=DraftWorkflowEngine(engine, retriever, gateway),
+        evals=EvalConsole(console, engine, settings.evals_dir),
         pii=lazy_pii(settings),
     )
     purge = asyncio.create_task(_purge_loop(documents))
@@ -101,12 +105,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         purge.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await purge
+        await console.dispose()
         await engine.dispose()
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="리걸AI 워크스페이스", lifespan=lifespan)
     app.include_router(router)
+    app.include_router(evals_router)
 
     @app.exception_handler(AppError)
     @app.exception_handler(LLMGatewayError)

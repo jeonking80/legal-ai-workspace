@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BudgetGauges, BudgetWarning, HardStopModal } from "@/components/budget-gauge";
@@ -19,9 +20,9 @@ import {
   type DocumentSummary,
   type User,
 } from "@/lib/api";
+import { ROLES } from "@/lib/roles";
 import { periodGauges, type Gauge } from "@/lib/budget";
 
-const ROLES = { practitioner: "실무자", reviewer: "검토자", admin: "관리자" };
 const BUDGET_POLL_MS = 60_000;
 const ACCEPT = ".pdf,.docx,.md,.txt";
 
@@ -163,6 +164,9 @@ export function Workspace() {
         <h1 className="text-lg font-extrabold tracking-tight">리걸AI 워크스페이스</h1>
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
           <BudgetGauges gauges={gauges} />
+          <Link href="/evals" className="rounded-md px-2 py-2 text-sm font-semibold text-act hover:bg-act-soft">
+            평가
+          </Link>
           <p className="flex items-center gap-2 text-sm">
             <span className="font-semibold">{user.name}</span>
             <span className="rounded bg-ink px-1.5 py-0.5 text-[13px] font-semibold text-white">{ROLES[user.role]}</span>

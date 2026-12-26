@@ -154,6 +154,104 @@ export interface DraftEdit {
   sections: { heading: string; paragraphs: { text: string; citation_ids: string[] }[] }[];
 }
 
+export interface Metric {
+  key: string;
+  label: string;
+  target: number | null;
+  passed: number;
+  total: number;
+  rate: number | null;
+}
+export interface EvalRun {
+  id: string;
+  dataset: string;
+  scenario: string;
+  version: string;
+  items_sha256: string;
+  item_ids: string[];
+  repeat_count: number;
+  status: "running" | "completed" | "paused_budget" | "failed" | "interrupted";
+  llm_mode: "mock" | "replay" | "live";
+  model: string;
+  created_at: string;
+  is_measurement: boolean;
+  headline: Metric[];
+  pending: number;
+  spent: { tokens: number; estimated_cost_usd: string } | null;
+}
+export type Verdict = "pass" | "fail" | "needs_human_review";
+export type Scores = Record<string, number>;
+export interface EvalResult {
+  item_id: string;
+  repeat: number;
+  title: string;
+  auto_verdict: Verdict;
+  human_verdict: "pass" | "fail" | null;
+  auto_tags: string[];
+  human_tags: string[];
+  scores: Scores | null;
+}
+export interface EvalRunDetail extends EvalRun {
+  items: EvalResult[];
+}
+/** 평가 문항. 질의응답 문항과 초안 문항이 쓰는 칸이 다르다. */
+export interface EvalItem {
+  id: string;
+  question?: string;
+  reference_answer?: string;
+  required_facts?: string[][];
+  expected_abstain?: boolean;
+  situation?: string;
+  facts?: string;
+  documents?: { title: string; text: string }[];
+  issues?: { title: string; citations: string[] }[];
+  pitfalls?: string[];
+  reference?: string;
+}
+export interface EvalResultDetail extends EvalResult {
+  expected: EvalItem;
+  answer: QaResult["answer"] | null;
+  draft: DraftContent | null;
+}
+export interface ComparedSide {
+  passed: number;
+  total: number;
+  pending: number;
+  score: number | null;
+}
+export interface Comparison {
+  base: EvalRun;
+  target: EvalRun;
+  config_changes: { key: string; base: unknown; target: unknown }[];
+  tags: { tag: string; base: number; target: number }[];
+  items: {
+    item_id: string;
+    title: string;
+    base: ComparedSide;
+    target: ComparedSide;
+    change: "improved" | "worse" | "same" | "pending";
+  }[];
+}
+export interface EvalDatasetSummary {
+  name: string;
+  description: string;
+  version: string;
+  total: number;
+  correct: number;
+  wrong: number;
+}
+export interface EvalDatasetItem {
+  sha256: string;
+  title: string;
+  expected: EvalItem;
+  evidence: { id: string; text: string | null }[];
+  review: { correct: boolean; note: string; reviewer: string; created_at: string } | null;
+}
+export interface EvalDatasetDetail {
+  name: string;
+  items: EvalDatasetItem[];
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -238,6 +336,24 @@ export const api = {
     post<{ status: string }>(`/drafts/${id}/approve`, { expected_content_sha256 }),
   rejectDraft: (id: string, feedback: string, pii_spans?: PiiSpan[]) =>
     post<void>(`/drafts/${id}/reject`, { feedback, pii_spans }),
+  evalRuns: () => call<EvalRun[]>("/evals/runs"),
+  evalRun: (id: string) => call<EvalRunDetail>(`/evals/runs/${id}`),
+  evalResult: (id: string, item: string, repeat: number) =>
+    call<EvalResultDetail>(`/evals/runs/${id}/items/${encodeURIComponent(item)}?repeat=${repeat}`),
+  compareRuns: (base: string, target: string) =>
+    call<Comparison>(`/evals/runs/compare?base=${base}&target=${target}`),
+  judge: (
+    id: string,
+    item: string,
+    body: { repeat: number; verdict?: "pass" | "fail"; scores?: Scores; tags: string[]; note: string; pii_confirmed: boolean },
+  ) => post<void>(`/evals/runs/${id}/items/${encodeURIComponent(item)}/judgment`, body),
+  evalDatasets: () => call<EvalDatasetSummary[]>("/evals/datasets"),
+  evalDataset: (name: string) => call<EvalDatasetDetail>(`/evals/datasets/${name}`),
+  reviewItem: (
+    name: string,
+    item: string,
+    body: { sha256: string; correct: boolean; note: string; pii_confirmed: boolean },
+  ) => post<void>(`/evals/datasets/${name}/items/${encodeURIComponent(item)}/review`, body),
   budget: () => call<BudgetItem[]>("/budget/status"),
 };
 

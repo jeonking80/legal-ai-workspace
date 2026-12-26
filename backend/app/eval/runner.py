@@ -13,16 +13,17 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.citations.verifier import VerifiedAnswer
-from app.core.audit import write_audit
 from app.db.models import EvalRun, EvalRunItem
 from app.eval.base import (
-    OPERATOR,
-    EvalError,
+    LOCAL,
+    Actor,
     RunnerBase,
     corpus_hashes,
     dataset_json,
     expected_spans,
+    is_reviewed,
     load_run,
+    record_judgment,
     spent,
 )
 from app.eval.dataset import Dataset, Item, NormalItem
@@ -243,42 +244,24 @@ async def review(
     run_id: uuid.UUID,
     item_id: str,
     repeat: int,
-    verdict: Literal["pass", "fail"],
+    verdict: Literal["pass", "fail"] | None,
     reason: str,
+    *,
+    tags: Sequence[str] | None = None,
+    actor: Actor = LOCAL,
 ) -> None:
-    """사람의 최종 판정을 남기고 지표를 다시 계산한다."""
-    async with engine.begin() as conn:
-        row = (
-            await conn.execute(
-                select(EvalRunItem.id, EvalRunItem.auto_verdict, EvalRunItem.human_verdict)
-                .where(
-                    EvalRunItem.eval_run_id == run_id,
-                    EvalRunItem.item_id == item_id,
-                    EvalRunItem.repeat_idx == repeat - 1,
-                )
-                .with_for_update()
-            )
-        ).one_or_none()
-        if row is None:
-            raise EvalError("해당 문항의 결과가 없습니다")
-        await conn.execute(
-            update(EvalRunItem).where(EvalRunItem.id == row.id).values(human_verdict=verdict)
-        )
-        await write_audit(
-            conn,
-            "EVAL_HUMAN_VERDICT_RECORDED",
-            actor_role=OPERATOR,
-            target_type="eval_run_item",
-            target_id=str(row.id),
-            detail={
-                "item_id": item_id,
-                "auto": row.auto_verdict,
-                "before": row.human_verdict,
-                "after": verdict,
-                "reason": reason,
-            },
-        )
-        await _refresh_metrics(conn, run_id)
+    """사람의 최종 판정을 남긴다. verdict=None 이면 오류 분류만 바꾼다."""
+    await record_judgment(
+        engine,
+        run_id,
+        item_id,
+        repeat,
+        change=lambda _: {} if verdict is None else {"human_verdict": verdict},
+        refresh=_refresh_metrics,
+        tags=tags,
+        reason=reason,
+        actor=actor,
+    )
 
 
 async def load_report(engine: AsyncEngine, run_id: uuid.UUID) -> dict[str, Any]:
@@ -297,7 +280,7 @@ async def load_report(engine: AsyncEngine, run_id: uuid.UUID) -> dict[str, Any]:
             "purpose": run.purpose,
             "llm_mode": run.llm_mode,
             "model": run.model,
-            "human_reviewed_dataset": dataset.human_reviewed,
+            "human_reviewed_dataset": await is_reviewed(conn, dataset),
             "stop_report": run.stop_report,
             "metrics": run.metrics_json,
             "not_passed": [

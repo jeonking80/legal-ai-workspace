@@ -82,14 +82,14 @@ def respond(prompt: str) -> dict[str, Any]:
 
 async def create_database(admin: str) -> None:
     conn = await asyncpg.connect(admin)
-    for role in ("app_owner", "app_runtime"):
+    for role in ("app_owner", "app_runtime", "app_console"):
         await conn.execute(f"CREATE ROLE {role} LOGIN PASSWORD 'test'")
     await conn.execute("CREATE DATABASE legal_ai")
     await conn.close()
     conn = await asyncpg.connect(admin.rsplit("/", 1)[0] + "/legal_ai")
     await conn.execute("CREATE EXTENSION vector")
     await conn.execute("GRANT USAGE, CREATE ON SCHEMA public TO app_owner")
-    await conn.execute("GRANT USAGE ON SCHEMA public TO app_runtime")
+    await conn.execute("GRANT USAGE ON SCHEMA public TO app_runtime, app_console")
     await conn.close()
 
 
@@ -98,6 +98,7 @@ async def fill() -> None:
     from app.core.auth import create_user
     from app.core.config import Settings
     from tests.helpers import set_policies
+    from tests.test_eval_console import SMALL_DRAFTS, seed
 
     settings = Settings()
     await cli.run(["budget", "seed"], settings)
@@ -108,6 +109,10 @@ async def fill() -> None:
         await create_user(
             engine, email=f"{name}@example.com", name=f"시험 {role}", role=role, password=PASSWORD
         )
+    # 평가 화면에 보일 결과. 평가를 실제로 돌리지는 않는다.
+    await seed(engine, {"n1": "fail", "x1": "pass"}, retrieval={"top_k": 5})
+    await seed(engine, {"n1": "needs_human_review", "x1": "pass"}, retrieval={"top_k": 8})
+    await seed(engine, {"t1": "needs_human_review"}, dataset=SMALL_DRAFTS)
     await engine.dispose()
 
 
@@ -135,7 +140,11 @@ def main() -> None:
     with admin_url() as admin:
         asyncio.run(create_database(admin))
         pg_port = admin.rsplit(":", 1)[1].split("/")[0]
-        for name, variable in (("owner", "OWNER_DATABASE_URL"), ("runtime", "DATABASE_URL")):
+        for name, variable in (
+            ("owner", "OWNER_DATABASE_URL"),
+            ("runtime", "DATABASE_URL"),
+            ("console", "CONSOLE_DATABASE_URL"),
+        ):
             url = f"postgresql+asyncpg://app_{name}:test@127.0.0.1:{pg_port}/legal_ai"
             os.environ[variable] = url
         subprocess.run(

@@ -12,6 +12,17 @@ uv run python -m app.cli user create --email a@example.com --name 이름 --role 
 uv run uvicorn app.main:app           # 작업 프로세스는 1개만(검수 중 원본을 메모리에만 둔다)
 ```
 
+### 계정 추가 (이미 쓰던 DB)
+
+`app_console`(평가 화면 전용)이 없는 DB 는 마이그레이션 0008 이 멈춘다. `.env` 에 `APP_CONSOLE_PASSWORD` 와
+`CONSOLE_DATABASE_URL` 을 더한 뒤 한 번만 실행한다. 자료는 지워지지 않고, 있던 계정의 비밀번호도 그대로다.
+
+```bash
+docker compose -f ../docker-compose.yml up -d db   # 새 환경 변수로 컨테이너만 다시 만든다
+docker compose -f ../docker-compose.yml exec db bash /docker-entrypoint-initdb.d/10-init.sh
+uv run alembic upgrade head
+```
+
 ## 테스트 (실호출 0)
 
 ```bash
@@ -24,7 +35,7 @@ uv run pytest && uv run ruff check . && uv run mypy
 TEST_ADMIN_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres uv run pytest
 ```
 
-이미 `app_owner`/`app_runtime` 이 있는 서버라면 두 계정의 비밀번호가 `TEST_ROLE_PASSWORD`(기본 `test`)와 같아야 한다.
+이미 `app_owner`/`app_runtime`/`app_console` 이 있는 서버라면 세 계정의 비밀번호가 `TEST_ROLE_PASSWORD`(기본 `test`)와 같아야 한다.
 별도 테스트 서버 사용을 권장한다.
 
 ## 실측 시연과 상한 확정 (사용자 승인 후에만)
@@ -76,7 +87,7 @@ uv run python -m app.pii.benchmark   # 회귀용(benchmark)과 확인용(holdout
 ## 평가 (Eval)
 
 `evals/scenario_a_50.json` 은 시나리오 A 50문항(정상 35, 적대적 15)이다. 모범 답안과 채점 기준은 아직
-사람이 검수하지 않았다(`human_reviewed: false`). 검수 전 점수는 참고값으로만 쓴다.
+사람이 검수하지 않았다. 검수 전 점수는 참고값으로만 쓴다.
 튜닝에는 이와 겹치지 않는 `dev_tuning_10` 만 쓰고 시나리오 A 50문항 전체는 확인용으로 남긴다.
 
 ```bash
@@ -105,6 +116,12 @@ uv run python -m app.cli eval review --run <ID> --item b-04 --scores 2,1,2,2,1 -
 ```
 
 초안의 한 요청은 질의응답보다 크다. `estimate` 의 "한 요청 최대" 토큰과 비용이 `request` 의 두 상한보다 작은지 먼저 본다.
+
+### 평가 화면
+
+로그인한 뒤 머리글의 `평가`(`/evals`)에서 실행 목록, 두 실행의 비교, 정답지 검수를 본다. 조회는 모두, 판정·점수·오류 분류·
+검수는 검토자만 한다. 화면에서 평가를 실행하지는 않는다. 검수 기록은 문항의 해시에 묶여, 문항을 고치면 그 문항만 다시
+검수하면 된다. 틀린 문항은 `evals/*.json` 을 고친다.
 
 - 형식상 실패(응답 잘림·형식 오류·공급자 오류)로 생긴 보류는 통과로 세지 않는다.
 - 인용은 ID 가 아니라 인용한 구절의 위치가 기대한 조항 안에 있는지로 판정한다.
