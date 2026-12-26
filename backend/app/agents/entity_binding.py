@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
 
 from app.core.errors import AppError
@@ -18,6 +18,8 @@ FACTS_LABEL = "사실관계"
 _TOKEN = re.compile(rf"\[({'|'.join(PiiKind)})(?:[A-Z]+|\d+)\]")
 # 원문에 별칭과 같은 모양이 있으면 어느 쪽인지 가릴 수 없다.
 _ALIAS_LIKE = re.compile(r"\[(?:케이스|사실관계|문서\d+):[^\[\]\n]*\]")
+# 검토 의견·수정 지시의 가명. 누구인지 정해진 적이 없어 초안에 옮기면 안 된다.
+_NOTE_TOKEN = re.compile(r"\[(?:의견|지시):[^\[\]\n]*\]")
 # 자유 입력을 받으면 별칭에 실명이 들어갈 수 있어 정해진 역할만 쓴다.
 CASE_ROLES: dict[PiiKind, tuple[str, ...]] = {
     PiiKind.PERSON: (
@@ -111,3 +113,9 @@ def bind(
 def to_aliases(text: str, aliases: Mapping[str, str]) -> str:
     """문서 가명 → 별칭(프롬프트에 넣기 직전). 역방향은 CitationVerifier 의 alias_maps 가 맡는다."""
     return _TOKEN.sub(lambda m: aliases[m[0]], text)
+
+
+def unknown_tokens(text: str, known: Set[str]) -> set[str]:
+    """이 초안에 없는 별칭·가명. LLM 이 지어냈거나 사용자가 잘못 적은 것이다."""
+    found = {m[0] for p in (_TOKEN, _ALIAS_LIKE, _NOTE_TOKEN) for m in p.finditer(text)}
+    return found - known

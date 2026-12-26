@@ -1,0 +1,576 @@
+"""초안 작성 실행기. 한 번 부르면 한 단계만 실행하고 결과를 저장한다.
+
+화면은 멈추거나 검토 대기가 될 때까지 되풀이해 부른다. 중간에 끊겨도 끝낸 단계는 다시 하지 않는다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import uuid
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal
+
+from pydantic import BaseModel, ValidationError
+from sqlalchemy import func, insert, or_, select
+from sqlalchemy.engine import Row
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from app.agents import prompts
+from app.agents.content import (
+    MAX_PAIRS,
+    DraftContent,
+    EditedDraft,
+    GeneratedDraft,
+    IssueChecklist,
+    PairVerdicts,
+    StructuredFacts,
+    apply_edit,
+    apply_verdicts,
+    link_citations,
+    recheck_sources,
+    report,
+)
+from app.agents.drafts import (
+    VersionConflictError,
+    content_sha256,
+    load_draft,
+    update_draft,
+    write_draft_audit,
+)
+from app.agents.entity_binding import FACTS, BindingError, to_aliases, unknown_tokens
+from app.agents.states import RUN_STEPS, STOPPED, DraftStatus, InvalidDraftStateError, check_move
+from app.citations.verifier import CitationVerifier
+from app.core.auth import CurrentUser, ForbiddenError
+from app.core.errors import AppError
+from app.db.models import Document, DraftStep
+from app.ingestion.documents import UnmaskedPiiError, reject_unmasked
+from app.llm.errors import BudgetError, PiiLeakBlockedError, ProviderError
+from app.llm.gateway import LLMGateway
+from app.llm.types import LLMRequest, Message, Purpose, TaskScope
+from app.qa.service import searchable
+from app.retrieval.search import HybridRetriever, RetrievedChunk
+
+MAX_CALLS = 6  # 한 번의 작성(또는 수정)에서 부르는 LLM 횟수
+_LLM_STEPS = 4
+MAX_QUERIES = 4
+MAX_SOURCES = 10
+EDIT, REVISE = "USER_EDITING", "AI_REVISION"
+_S = DraftStatus
+
+
+class DraftBusyError(AppError):
+    code = "DRAFT_BUSY"
+    http_status = 409
+
+
+class DraftMockModeError(AppError):
+    code = "MOCK_MODE"
+    http_status = 503
+
+
+class DraftStepError(AppError):
+    """같은 입력으로는 진행할 수 없는 오류. 초안은 FAILED 가 된다."""
+
+    http_status = 502
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
+
+
+@dataclass
+class _Run:
+    """한 단계를 실행하는 동안의 상태."""
+
+    row: Row[Any]
+    user: CurrentUser
+    attempt: int
+    results: dict[str, dict[str, Any]]  # 단계별 마지막 성공 결과
+    instruction: str | None
+    revising: bool
+    retries_left: int
+    calls: int = 0
+
+    @property
+    def binding(self) -> dict[str, dict[str, str]]:
+        binding: dict[str, dict[str, str]] = self.row.entity_binding_json
+        return binding
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    result: dict[str, Any]
+    input: dict[str, Any] = field(default_factory=dict)
+    citation_report: dict[str, Any] | None = None
+    content: DraftContent | None = None
+
+
+class DraftWorkflowEngine:
+    def __init__(
+        self, engine: AsyncEngine, retriever: HybridRetriever, gateway: LLMGateway
+    ) -> None:
+        self._engine = engine
+        self._retriever = retriever
+        self._gateway = gateway
+
+    # ── 실행 ─────────────────────────────────────────────────────────────────
+
+    async def run(self, user: CurrentUser, draft_id: uuid.UUID) -> dict[str, Any]:
+        async with self._exclusive(draft_id):
+            run = await self._begin(user, draft_id)
+            step = _S(run.row.status)
+            try:
+                outcome = await self._execute(step, run)
+                # LLM 이 지어낸 번호가 개인정보 형식이면 저장하지 않는다.
+                reject_unmasked(*_strings(outcome.result))
+            except BudgetError as err:
+                stop = {"error": err.code, "report": err.report.as_json()}
+                return await self._stop(run, _S.PAUSED_BUDGET, stop)
+            except (ProviderError, PiiLeakBlockedError, UnmaskedPiiError, DraftStepError) as err:
+                return await self._stop(run, _S.FAILED, {"error": err.code})
+            # 그 밖의 설정 오류(실호출 꺼짐·상한 미보정)는 상태를 바꾸지 않고 그대로 알린다.
+            return await self._advance(run, outcome)
+
+    @contextlib.asynccontextmanager
+    async def _exclusive(self, draft_id: uuid.UUID) -> AsyncIterator[None]:
+        """같은 단계를 동시에 돌려 비용이 두 번 드는 것을 막는다. 연결이 끊기면 저절로 풀린다."""
+        key = func.hashtextextended(f"draft:{draft_id}", 0)
+        async with self._engine.connect() as conn:
+            await conn.execution_options(isolation_level="AUTOCOMMIT")
+            if not await conn.scalar(select(func.pg_try_advisory_lock(key))):
+                raise DraftBusyError("이 초안은 이미 작성 중입니다")
+            try:
+                yield
+            finally:
+                await conn.execute(select(func.pg_advisory_unlock(key)))
+
+    async def _begin(self, user: CurrentUser, draft_id: uuid.UUID) -> _Run:
+        async with self._engine.begin() as conn:
+            row = await load_draft(conn, draft_id, lock=True)
+            assigned = user.role == "reviewer" and row.reviewer_id == user.id
+            if row.author_id != user.id and not assigned:
+                raise ForbiddenError("이 초안을 진행할 권한이 없습니다")
+            if row.status in STOPPED:
+                target = _S(row.resume_step)
+                check_move(row.status, target, row.resume_step)
+                await update_draft(conn, draft_id, status=target, resume_step=None)
+                row = await load_draft(conn, draft_id)
+            elif row.status not in RUN_STEPS:
+                raise InvalidDraftStateError(
+                    f"지금 상태({row.status})에서는 실행할 단계가 없습니다"
+                )
+            history = await _history(conn, draft_id)
+        results: dict[str, dict[str, Any]] = {}
+        instruction, revising, retried = None, False, 0
+        for past in history:
+            if past.step_name in (EDIT, REVISE) or "error" in past.output_snapshot:
+                retried = 0  # 사용자가 다시 시작할 때마다 새로 센다
+            elif past.output_snapshot["calls"] > 1:
+                retried += 1
+            if past.step_name == REVISE:
+                revising, instruction = True, past.input_snapshot["instruction"]
+            if "result" in past.output_snapshot:
+                results[past.step_name] = past.output_snapshot["result"]
+        return _Run(
+            row=row,
+            user=user,
+            attempt=1 + sum(p.step_name == row.status for p in history),
+            results=results,
+            instruction=instruction,
+            revising=revising,
+            retries_left=MAX_CALLS - _LLM_STEPS - retried,
+        )
+
+    async def _advance(self, run: _Run, outcome: _Outcome) -> dict[str, Any]:
+        step = _S(run.row.status)
+        following = (*RUN_STEPS[1:], _S.PENDING_REVIEWER_APPROVAL)[RUN_STEPS.index(step)]
+        values: dict[str, Any] = {"status": following}
+        if outcome.content is not None:
+            stored = outcome.content.model_dump(mode="json")
+            verified = step is _S.INDEPENDENT_VERIFICATION
+            values |= {
+                "final_draft_json": stored,
+                "verified_content_sha256": content_sha256(stored) if verified else None,
+            }
+        await self._save(
+            run,
+            values,
+            {"calls": run.calls, "result": outcome.result},
+            input_snapshot=outcome.input,
+            citation_report=outcome.citation_report,
+        )
+        return {"status": following, "resume_step": None, "stopped": None}
+
+    async def _stop(self, run: _Run, status: DraftStatus, stop: dict[str, Any]) -> dict[str, Any]:
+        step = run.row.status
+        await self._save(run, {"status": status, "resume_step": step}, {"calls": run.calls, **stop})
+        return {"status": status, "resume_step": step, "stopped": stop}
+
+    async def _save(
+        self,
+        run: _Run,
+        values: dict[str, Any],
+        output: dict[str, Any],
+        *,
+        input_snapshot: dict[str, Any] | None = None,
+        citation_report: dict[str, Any] | None = None,
+    ) -> None:
+        step, draft_id = run.row.status, run.row.id
+        async with self._engine.begin() as conn:
+            current = await load_draft(conn, draft_id, lock=True)
+            check_move(current.status, values["status"])
+            await conn.execute(
+                insert(DraftStep).values(
+                    draft_run_id=draft_id,
+                    step_name=step,
+                    attempt_no=run.attempt,
+                    input_snapshot={
+                        "prompt_version": prompts.PROMPT_VERSION,
+                        **(input_snapshot or {}),
+                    },
+                    output_snapshot=output,
+                    citation_report=citation_report,
+                )
+            )
+            await update_draft(conn, draft_id, **values)
+            await write_draft_audit(
+                conn,
+                run.user,
+                draft_id,
+                "DRAFT_STEP_EXECUTED",
+                step=step,
+                status=values["status"],
+                calls=run.calls,
+                **({"error": output["error"]} if "error" in output else {}),
+            )
+
+    # ── 단계 ─────────────────────────────────────────────────────────────────
+
+    async def _execute(self, step: DraftStatus, run: _Run) -> _Outcome:
+        match step:
+            case _S.FACT_STRUCTURING:
+                return await self._structure_facts(run)
+            case _S.RETRIEVAL:
+                return await self._retrieve(run)
+            case _S.ISSUE_CHECKLIST:
+                return await self._list_issues(run)
+            case _S.DRAFT_GENERATION:
+                return await self._generate(run)
+            case _:
+                return await self._verify(run)
+
+    async def _structure_facts(self, run: _Run) -> _Outcome:
+        facts = to_aliases(run.row.facts_masked, run.binding[FACTS])
+        out = await self._ask(
+            run,
+            StructuredFacts,
+            tier="light",
+            system=prompts.FACTS_SYSTEM,
+            prompt=prompts.facts_prompt(run.row.doc_type, facts),
+            max_tokens=4_000,
+        )
+        return _Outcome(out.model_dump(mode="json"))
+
+    async def _retrieve(self, run: _Run) -> _Outcome:
+        facts = StructuredFacts.model_validate(run.results[_S.FACT_STRUCTURING])
+        queries = [q for q in (searchable(q).strip()[:300] for q in facts.queries) if q]
+        queries = queries[:MAX_QUERIES] or [searchable(facts.dispute)[:300]]
+        documents = [uuid.UUID(d) for d in run.row.attached_doc_ids]
+        scores: dict[uuid.UUID, float] = {}
+        confident = False
+        for query in queries:
+            encoded = await asyncio.to_thread(self._retriever.encode, query)
+            async with self._engine.connect() as conn:
+                found = await self._retriever.search(conn, encoded, documents)
+            if not self._retriever.is_confident(found):
+                continue
+            confident = True
+            for rank, chunk in enumerate(found.chunks, 1):
+                scores[chunk.chunk_id] = scores.get(chunk.chunk_id, 0.0) + 1 / (
+                    self._retriever.config.rrf_k + rank
+                )
+        if not confident:
+            raise DraftStepError("LOW_RETRIEVAL_CONFIDENCE", "관련 자료를 찾지 못했습니다")
+        top = sorted(scores, key=lambda c: (-scores[c], str(c)))[:MAX_SOURCES]
+        return _Outcome({"chunk_ids": [str(c) for c in top]}, input={"queries": queries})
+
+    async def _list_issues(self, run: _Run) -> _Outcome:
+        facts = StructuredFacts.model_validate(run.results[_S.FACT_STRUCTURING])
+        out = await self._ask(
+            run,
+            IssueChecklist,
+            tier="main",
+            system=prompts.ISSUES_SYSTEM,
+            prompt=prompts.issues_prompt(
+                run.row.doc_type, facts.facts, _aliased(await self._chunks(run), run)
+            ),
+            max_tokens=6_000,
+        )
+        return _Outcome(out.model_dump(mode="json"))
+
+    async def _generate(self, run: _Run) -> _Outcome:
+        facts = StructuredFacts.model_validate(run.results[_S.FACT_STRUCTURING])
+        checklist = IssueChecklist.model_validate(run.results[_S.ISSUE_CHECKLIST])
+        missing = list(dict.fromkeys([*facts.missing_facts, *checklist.missing_facts]))
+        chunks = await self._chunks(run)
+        previous = run.row.final_draft_json if run.revising else None
+        out = await self._ask(
+            run,
+            GeneratedDraft,
+            tier="main",
+            system=prompts.DRAFT_SYSTEM,
+            prompt=prompts.draft_prompt(
+                run.row.doc_type,
+                facts.facts,
+                checklist.issues,
+                missing,
+                _aliased(chunks, run),
+                previous=DraftContent.model_validate(previous) if previous else None,
+                feedback=run.row.reviewer_feedback_masked,
+                instruction=run.instruction,
+            ),
+            max_tokens=12_000,
+        )
+        verifier = CitationVerifier(
+            {c.chunk_id: c.units for c in chunks},
+            {
+                uuid.UUID(key): {alias: token for token, alias in tokens.items()}
+                for key, tokens in run.binding.items()
+                if key != FACTS
+            },
+        )
+        content, rejected = link_citations(
+            out,
+            verifier,
+            run.binding,
+            _known(run.binding),
+            missing,
+            prompts.DOC_NAMES[run.row.doc_type],
+        )
+        if not content.citations():
+            raise DraftStepError(
+                "CITATION_VERIFICATION_FAILED", "근거가 확인된 문단이 하나도 없습니다"
+            )
+        return _Outcome(
+            content.model_dump(mode="json"),
+            citation_report={
+                **report(content, len(rejected)),
+                "reject_reasons": [r.value for r in rejected],
+            },
+            content=content,
+        )
+
+    async def _verify(self, run: _Run) -> _Outcome:
+        """1차 글자 대조를 다시 한 뒤, 작성 과정을 모르는 LLM 이 주장-구절 쌍만 보고 판정한다."""
+        allowed = or_(
+            Document.is_public_corpus,
+            Document.id.in_([uuid.UUID(d) for d in run.row.attached_doc_ids]),
+        )
+        content = DraftContent.model_validate(run.row.final_draft_json)
+        cited = {uuid.UUID(c.document_id) for _, c in content.citations()}
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(
+                select(Document.id, Document.masked_text).where(Document.id.in_(cited), allowed)
+            )
+            texts = {str(r.id): r.masked_text for r in rows}
+        content, removed = recheck_sources(content, texts)
+        pairs = [(p.text, c.quote) for p, c in content.citations()][:MAX_PAIRS]
+        verdicts = PairVerdicts(results=[])
+        if pairs:
+            verdicts = await self._ask(
+                run,
+                PairVerdicts,
+                tier="light",
+                system=prompts.VERIFY_SYSTEM,
+                prompt=prompts.verify_prompt(pairs),
+                max_tokens=10_000,
+            )
+        content = apply_verdicts(content, verdicts.results)
+        return _Outcome(
+            verdicts.model_dump(mode="json"),
+            citation_report=report(content, removed),
+            content=content,
+        )
+
+    async def _chunks(self, run: _Run) -> list[RetrievedChunk]:
+        ids = [uuid.UUID(c) for c in run.results[_S.RETRIEVAL]["chunk_ids"]]
+        async with self._engine.connect() as conn:
+            chunks = await self._retriever.load(conn, ids)
+        if len(chunks) != len(ids):
+            raise DraftStepError("SOURCES_CHANGED", "찾아 둔 자료가 바뀌었습니다")
+        return chunks
+
+    async def _ask[T: BaseModel](
+        self,
+        run: _Run,
+        schema: type[T],
+        *,
+        tier: Literal["main", "light"],
+        system: str,
+        prompt: str,
+        max_tokens: int,
+    ) -> T:
+        """형식이 틀린 응답만 한 번 더 묻는다."""
+        while True:
+            retry = run.calls > 0
+            # 다시 시도할 때 캐시에 남은 같은 실패 응답을 받지 않게 한다.
+            version = prompts.PROMPT_VERSION + (f"#{run.attempt}" if run.attempt > 1 else "")
+            run.calls += 1
+            result = await self._gateway.complete(
+                LLMRequest(
+                    purpose=Purpose.DRAFT,
+                    task_scope=TaskScope.DRAFT_AGENT,
+                    task_id=str(run.row.id),
+                    step_name=run.row.status,
+                    tier=tier,
+                    prompt_version=version,
+                    system=system,
+                    messages=(
+                        Message(
+                            role="user", content=prompt + (prompts.RETRY_NOTE if retry else "")
+                        ),
+                    ),
+                    max_output_tokens=max_tokens,
+                    response_schema=schema.model_json_schema(),
+                    allow_fallback=True,
+                    user_id=run.user.id,
+                )
+            )
+            if result.source == "mock":
+                raise DraftMockModeError("모의(mock) 모드에서는 초안을 작성하지 않습니다")
+            if not result.is_complete:
+                raise DraftStepError("LLM_RESPONSE_INCOMPLETE", "AI 응답이 끝까지 오지 않았습니다")
+            try:
+                return schema.model_validate_json(result.text)
+            except ValidationError:
+                if retry or run.retries_left <= 0:
+                    raise DraftStepError(
+                        "LLM_RESPONSE_INVALID", "AI 응답 형식이 맞지 않습니다"
+                    ) from None
+
+    # ── 수정 ─────────────────────────────────────────────────────────────────
+
+    async def check_editable(
+        self, user: CurrentUser, draft_id: uuid.UUID, target: DraftStatus
+    ) -> None:
+        """글을 검사하기 전에 권한·상태 오류부터 알린다."""
+        async with self._engine.connect() as conn:
+            await _for_edit(conn, user, draft_id, target, lock=False)
+
+    async def edit(
+        self, user: CurrentUser, draft_id: uuid.UUID, edited: EditedDraft, expected_sha256: str
+    ) -> None:
+        """직접 수정한 초안은 반드시 독립 재검증부터 다시 거친다."""
+        async with self._engine.begin() as conn:
+            row = await _for_edit(conn, user, draft_id, _S.USER_EDITING)
+            check_move(_S.USER_EDITING, _S.INDEPENDENT_VERIFICATION)
+            if content_sha256(row.final_draft_json) != expected_sha256:
+                raise VersionConflictError("그사이 초안이 바뀌었습니다. 다시 불러와 주세요")
+            if unknown_tokens("\n".join(edited.texts()), _known(row.entity_binding_json)):
+                raise BindingError("이 초안에 없는 가명 표기가 들어 있습니다")
+            current = DraftContent.model_validate(row.final_draft_json)
+            ids = {c.id for _, c in current.citations()}
+            if any(set(p.citation_ids) - ids for s in edited.sections for p in s.paragraphs):
+                raise BindingError("이 초안에 없는 인용이 들어 있습니다")
+            content = apply_edit(current, edited).model_dump(mode="json")
+            await _mark(conn, user, draft_id, EDIT, {"previous_sha256": expected_sha256})
+            await update_draft(
+                conn,
+                draft_id,
+                status=_S.INDEPENDENT_VERIFICATION,
+                final_draft_json=content,
+                verified_content_sha256=None,
+            )
+
+    async def revise(
+        self, user: CurrentUser, draft_id: uuid.UUID, instruction_masked: str | None
+    ) -> None:
+        """반려된 초안을 검토 의견대로 AI 가 다시 쓰게 한다. 앞 단계 결과는 그대로 쓴다."""
+        async with self._engine.begin() as conn:
+            await _for_edit(conn, user, draft_id, _S.DRAFT_GENERATION)
+            await _mark(conn, user, draft_id, REVISE, {"instruction": instruction_masked})
+            await update_draft(
+                conn, draft_id, status=_S.DRAFT_GENERATION, verified_content_sha256=None
+            )
+
+
+async def _for_edit(
+    conn: AsyncConnection,
+    user: CurrentUser,
+    draft_id: uuid.UUID,
+    target: DraftStatus,
+    *,
+    lock: bool = True,
+) -> Row[Any]:
+    row = await load_draft(conn, draft_id, lock=lock)
+    if row.author_id != user.id:
+        raise ForbiddenError("작성자만 초안을 고칠 수 있습니다")
+    if row.status in RUN_STEPS or row.status in STOPPED:
+        raise InvalidDraftStateError("작성 중인 초안은 고칠 수 없습니다")
+    check_move(row.status, target)
+    return row
+
+
+async def _history(conn: AsyncConnection, draft_id: uuid.UUID) -> Sequence[Row[Any]]:
+    rows = await conn.execute(
+        select(
+            DraftStep.step_name,
+            DraftStep.attempt_no,
+            DraftStep.input_snapshot,
+            DraftStep.output_snapshot,
+        )
+        .where(DraftStep.draft_run_id == draft_id)
+        .order_by(DraftStep.created_at, DraftStep.attempt_no, DraftStep.id)
+    )
+    return rows.all()
+
+
+async def _mark(
+    conn: AsyncConnection, user: CurrentUser, draft_id: uuid.UUID, kind: str, data: dict[str, Any]
+) -> None:
+    past = await _history(conn, draft_id)
+    await conn.execute(
+        insert(DraftStep).values(
+            draft_run_id=draft_id,
+            step_name=kind,
+            attempt_no=1 + sum(p.step_name == kind for p in past),
+            input_snapshot=data,
+            output_snapshot={"calls": 0},
+        )
+    )
+    await write_draft_audit(conn, user, draft_id, "DRAFT_MODIFIED", kind=kind)
+
+
+def _known(binding: dict[str, dict[str, str]]) -> set[str]:
+    return {alias for tokens in binding.values() for alias in tokens.values()}
+
+
+def _aliased(chunks: Sequence[RetrievedChunk], run: _Run) -> list[RetrievedChunk]:
+    """비공개 문서의 가명을 별칭으로 바꾼다. 제목의 가명은 본문과 따로 매긴 것이라 쓰지 않는다."""
+    labels = {key: f"문서{n}" for n, key in enumerate(run.row.attached_doc_ids, 1)}
+    return [
+        c
+        if c.is_public
+        else replace(
+            c,
+            title=labels[str(c.document_id)],
+            content=to_aliases(c.content, run.binding[str(c.document_id)]),
+        )
+        for c in chunks
+    ]
+
+
+# LLM 이 쓴 글이 아닌 값. 식별자·해시의 숫자가 전화번호 등으로 잘못 잡힌다.
+_NOT_WRITTEN = frozenset(
+    {"chunk_ids", "document_id", "canonical_citation_id", "span_sha256", "quoted_text", "quote"}
+)
+
+
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for k, v in value.items() if k not in _NOT_WRITTEN for s in _strings(v)]
+    return [s for v in value for s in _strings(v)] if isinstance(value, list) else []

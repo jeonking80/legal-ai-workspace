@@ -150,10 +150,10 @@ class DraftService:
                         status=DraftStatus.FACT_STRUCTURING,
                     )
                 )
-                await _audit(
+                await write_draft_audit(
                     conn, user, draft_id, "DRAFT_CREATED", documents=len(intake.document_ids)
                 )
-                await _audit(
+                await write_draft_audit(
                     conn,
                     user,
                     draft_id,
@@ -192,9 +192,9 @@ class DraftService:
 
     async def get(self, user: CurrentUser, draft_id: uuid.UUID) -> dict[str, Any]:
         async with self._engine.begin() as conn:
-            row = await _load(conn, draft_id)
+            row = await load_draft(conn, draft_id)
             if user.role == "admin":
-                await _audit(conn, user, draft_id, "ADMIN_UPLOADED_DOC_VIEWED")
+                await write_draft_audit(conn, user, draft_id, "ADMIN_UPLOADED_DOC_VIEWED")
             elif not _can_view(user, row):
                 raise ForbiddenError("이 초안을 볼 권한이 없습니다")
             steps = await conn.execute(
@@ -202,6 +202,8 @@ class DraftService:
                     DraftStep.step_name,
                     DraftStep.attempt_no,
                     DraftStep.citation_report,
+                    DraftStep.output_snapshot["error"].astext.label("error"),
+                    DraftStep.output_snapshot["report"].label("budget_report"),
                     DraftStep.created_at,
                 )
                 .where(DraftStep.draft_run_id == draft_id)
@@ -228,7 +230,7 @@ class DraftService:
         self, user: CurrentUser, draft_id: uuid.UUID, reviewer_id: uuid.UUID
     ) -> None:
         async with self._engine.begin() as conn:
-            row = await _load(conn, draft_id, lock=True)
+            row = await load_draft(conn, draft_id, lock=True)
             # 검토자는 배정을 기다리는 초안을 스스로 맡는 것만 된다. 남의 초안에 멋대로 배정하면
             # 첨부 문서 열람 권한까지 생기기 때문이다.
             claims = _in_pool(row) and user.role == "reviewer" and reviewer_id == user.id
@@ -245,8 +247,8 @@ class DraftService:
             )
             if valid is None:
                 raise InvalidReviewerError("검토자로 지정할 수 없는 사용자입니다")
-            await _update(conn, draft_id, reviewer_id=reviewer_id)
-            await _audit(
+            await update_draft(conn, draft_id, reviewer_id=reviewer_id)
+            await write_draft_audit(
                 conn, user, draft_id, "DRAFT_REVIEWER_ASSIGNED", reviewer_id=str(reviewer_id)
             )
 
@@ -257,10 +259,12 @@ class DraftService:
             stored = content_sha256(row.final_draft_json) if row.final_draft_json else None
             if not expected_sha256 == row.verified_content_sha256 == stored:
                 raise VersionConflictError("검증한 뒤 내용이 바뀌었습니다. 다시 확인해 주세요")
-            await _update(
+            await update_draft(
                 conn, draft_id, status=DraftStatus.APPROVED, approved_at=datetime.now(UTC)
             )
-            await _audit(conn, user, draft_id, "DRAFT_APPROVED", content_sha256=expected_sha256)
+            await write_draft_audit(
+                conn, user, draft_id, "DRAFT_APPROVED", content_sha256=expected_sha256
+            )
 
     async def check_rejectable(self, user: CurrentUser, draft_id: uuid.UUID) -> None:
         """의견을 검사하기 전에 권한·상태 오류부터 알린다. 저장할 때 잠그고 다시 확인한다."""
@@ -270,13 +274,13 @@ class DraftService:
     async def reject(self, user: CurrentUser, draft_id: uuid.UUID, feedback_masked: str) -> None:
         async with self._engine.begin() as conn:
             await self._for_decision(conn, user, draft_id, DraftStatus.REJECTED)
-            await _update(
+            await update_draft(
                 conn,
                 draft_id,
                 status=DraftStatus.REJECTED,
                 reviewer_feedback_masked=feedback_masked,
             )
-            await _audit(conn, user, draft_id, "DRAFT_REJECTED")
+            await write_draft_audit(conn, user, draft_id, "DRAFT_REJECTED")
 
     @staticmethod
     async def _for_decision(
@@ -289,7 +293,7 @@ class DraftService:
     ) -> Row[Any]:
         if user.role != "reviewer":
             raise ForbiddenError("검토자만 할 수 있습니다")
-        row = await _load(conn, draft_id, lock=lock)
+        row = await load_draft(conn, draft_id, lock=lock)
         if row.author_id == user.id:
             raise SelfApprovalError("자기가 쓴 초안은 승인하거나 반려할 수 없습니다")
         if row.reviewer_id is None:
@@ -314,7 +318,7 @@ def _can_view(user: CurrentUser, row: Row[Any]) -> bool:
     return user.role == "reviewer" and (row.reviewer_id == user.id or _in_pool(row))
 
 
-async def _load(conn: AsyncConnection, draft_id: uuid.UUID, *, lock: bool = False) -> Row[Any]:
+async def load_draft(conn: AsyncConnection, draft_id: uuid.UUID, *, lock: bool = False) -> Row[Any]:
     query = select(DraftRun.__table__).where(DraftRun.id == draft_id)
     row = (await conn.execute(query.with_for_update() if lock else query)).first()
     if row is None:
@@ -322,7 +326,7 @@ async def _load(conn: AsyncConnection, draft_id: uuid.UUID, *, lock: bool = Fals
     return row
 
 
-async def _update(conn: AsyncConnection, draft_id: uuid.UUID, **values: Any) -> None:
+async def update_draft(conn: AsyncConnection, draft_id: uuid.UUID, **values: Any) -> None:
     await conn.execute(
         update(DraftRun)
         .where(DraftRun.id == draft_id)
@@ -330,7 +334,7 @@ async def _update(conn: AsyncConnection, draft_id: uuid.UUID, **values: Any) -> 
     )
 
 
-async def _audit(
+async def write_draft_audit(
     conn: AsyncConnection, user: CurrentUser, draft_id: uuid.UUID, event: str, **detail: Any
 ) -> None:
     await write_audit(

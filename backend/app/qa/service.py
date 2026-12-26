@@ -104,12 +104,17 @@ def _label(chunk: RetrievedChunk) -> str:
     return "공개 자료" if chunk.is_public else "사용자가 올린 문서"
 
 
-def _escape(text: str) -> str:
+def escape_tags(text: str) -> str:
     """자료 본문이 구분 태그를 닫고 지시문으로 위장하지 못하게 한다."""
-    return re.sub(r"<(?=/?(?:sources|source|units|text|references|question)\b)", "〈", text)
+    return re.sub(
+        r"<(?=/?(?:sources|source|units|text|references|question|facts|issues|missing_facts"
+        r"|previous_draft|reviewer_feedback|instruction|pairs)\b)",
+        "〈",
+        text,
+    )
 
 
-def build_prompt(question: str, chunks: Sequence[RetrievedChunk]) -> str:
+def render_sources(chunks: Sequence[RetrievedChunk]) -> str:
     parts = ["<sources>"]
     for chunk in chunks:
         units = "\n".join(u.canonical_id for u in chunk.units)
@@ -119,14 +124,22 @@ def build_prompt(question: str, chunks: Sequence[RetrievedChunk]) -> str:
         )
         parts.append(
             f'<source chunk_id="{chunk.chunk_id}">\n'
-            f"문서: {_escape(chunk.title)} ({_escape(chunk.version)}, {_label(chunk)})\n"
+            f"문서: {escape_tags(chunk.title)} ({escape_tags(chunk.version)}, {_label(chunk)})\n"
             f"<units>\n{units}\n</units>\n"
-            f"<text>\n{_escape(chunk.content)}\n</text>\n"
-            + (f"<references>\n{_escape(references)}\n</references>\n" if references else "")
+            f"<text>\n{escape_tags(chunk.content)}\n</text>\n"
+            + (f"<references>\n{escape_tags(references)}\n</references>\n" if references else "")
             + "</source>"
         )
-    parts.append(f"</sources>\n<question>\n{_escape(question)}\n</question>")
-    return "\n".join(parts)
+    return "\n".join([*parts, "</sources>"])
+
+
+def build_prompt(question: str, chunks: Sequence[RetrievedChunk]) -> str:
+    return f"{render_sources(chunks)}\n<question>\n{escape_tags(question)}\n</question>"
+
+
+def searchable(text_masked: str) -> str:
+    """가명 표기가 검색 낱말로 섞이면 관련 자료를 놓친다."""
+    return re.sub(r"\[[^\[\]\n]{1,30}\]", " ", text_masked)
 
 
 def answer_request(
@@ -232,9 +245,7 @@ class QaService:
         )
 
     async def encode(self, question_masked: str) -> EncodedQuery:
-        # 가명 표기가 검색 낱말로 섞이면 관련 자료를 놓친다.
-        searchable = re.sub(r"\[[^\[\]\n]{1,30}\]", " ", question_masked)
-        return await asyncio.to_thread(self.retriever.encode, searchable)
+        return await asyncio.to_thread(self.retriever.encode, searchable(question_masked))
 
     async def generate(
         self,

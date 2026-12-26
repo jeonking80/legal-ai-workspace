@@ -1,0 +1,489 @@
+"""초안 작성 실행기: 단계 진행, 예산 중단·재개, 인용 격리, 독립 재검증, 수정(가짜 공급자)."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from app.agents.content import DraftContent, PairVerdict, Verdict, apply_verdicts
+from app.agents.workflow import DraftWorkflowEngine
+from app.llm.errors import ProviderError
+from tests.helpers import events, gateway, rows, set_policies
+from tests.test_api import Api, api, confirm, quote, upload
+from tests.test_drafts import make_draft, user_id
+
+__all__ = ["api"]
+
+LIMIT = "20분의 1의 금액을 초과"
+STEPS = [
+    "FACT_STRUCTURING",
+    "RETRIEVAL",
+    "ISSUE_CHECKLIST",
+    "DRAFT_GENERATION",
+    "INDEPENDENT_VERIFICATION",
+]
+STRUCTURED = {
+    "facts": ["임대인이 보증금을 돌려주지 않는다."],
+    "dispute": "보증금 증액 한도와 반환",
+    "queries": ["차임이나 보증금 증액청구 한도", "보증금 반환과 임대차 존속"],
+    "missing_facts": ["계약 종료일"],
+}
+ISSUES = {"issues": [{"title": "증액 한도", "point": "20분의 1"}], "missing_facts": []}
+
+
+def cite(prompt: str, span: str) -> dict[str, Any]:
+    citation: dict[str, Any] = quote(prompt, span)["answer_segments"][0]["citations"][0]
+    return citation
+
+
+def paragraph(body: str, *citations: dict[str, Any]) -> dict[str, Any]:
+    return {"text": body, "citations": list(citations)}
+
+
+def draft_of(*paragraphs: dict[str, Any]) -> dict[str, Any]:
+    return {"title": "내용증명", "sections": [{"heading": "요구", "paragraphs": list(paragraphs)}]}
+
+
+class Script:
+    """프롬프트의 태그로 단계를 알아보고 답한다."""
+
+    def __init__(self, api: Api) -> None:
+        self.prompts: dict[str, list[str]] = {s: [] for s in STEPS}
+        self.facts: Callable[[str], Any] = lambda p: STRUCTURED
+        self.issues: Callable[[str], Any] = lambda p: ISSUES
+        self.draft: Callable[[str], Any] = lambda p: draft_of(
+            paragraph("[케이스:임대인1]은 증액 한도를 지켜야 한다.", cite(p, LIMIT)),
+            paragraph("7일 안에 답하여 주시기 바랍니다."),
+        )
+        self.verdict = "SUPPORTED"
+        self.verify: Callable[[str], Any] = lambda p: {
+            "results": [
+                {"n": int(n), "verdict": self.verdict, "reason": "이유"}
+                for n in re.findall(r'"n": (\d+)', p)
+            ]
+        }
+        api.provider.respond = self
+
+    def __call__(self, prompt: str) -> Any:
+        if "<pairs>" in prompt:
+            step, answer = STEPS[4], self.verify
+        elif "<issues>" in prompt:
+            step, answer = STEPS[3], self.draft
+        elif "<sources>" in prompt:
+            step, answer = STEPS[2], self.issues
+        else:
+            step, answer = STEPS[0], self.facts
+        self.prompts[step].append(prompt)
+        return answer(prompt)
+
+    @property
+    def calls(self) -> int:
+        return sum(map(len, self.prompts.values()))
+
+
+async def step(client: httpx.AsyncClient, draft_id: str) -> dict[str, Any]:
+    res = await client.post(f"/api/drafts/{draft_id}/run")
+    assert res.status_code == 200, res.text
+    body: dict[str, Any] = res.json()
+    return body
+
+
+async def finish(client: httpx.AsyncClient, draft_id: str) -> dict[str, Any]:
+    for _ in STEPS:
+        body = await step(client, draft_id)
+        if body["status"] not in STEPS:
+            break
+    return body
+
+
+async def detail(client: httpx.AsyncClient, draft_id: str) -> dict[str, Any]:
+    body: dict[str, Any] = (await client.get(f"/api/drafts/{draft_id}")).json()
+    return body
+
+
+def paragraphs(draft: dict[str, Any]) -> list[dict[str, Any]]:
+    return [p for s in draft["final_draft_json"]["sections"] for p in s["paragraphs"]]
+
+
+def as_edit(draft: dict[str, Any]) -> dict[str, Any]:
+    content = draft["final_draft_json"]
+    return {
+        "expected_content_sha256": draft["verified_content_sha256"],
+        "title": content["title"],
+        "sections": [
+            {
+                "heading": s["heading"],
+                "paragraphs": [
+                    {"text": p["text"], "citation_ids": [c["id"] for c in p["citations"]]}
+                    for p in s["paragraphs"]
+                ],
+            }
+            for s in content["sections"]
+        ],
+    }
+
+
+# ── 정상 진행 ────────────────────────────────────────────────────────────────
+
+
+async def test_each_call_runs_one_step_until_review(api: Api, owner: AsyncEngine) -> None:
+    script, kim = Script(api), await api.client("kim")
+    draft_id = await make_draft(kim)
+    seen = [(await step(kim, draft_id))["status"] for _ in STEPS]
+    assert seen == [*STEPS[1:], "PENDING_REVIEWER_APPROVAL"]
+    assert script.calls == 4  # 검색은 LLM 을 부르지 않는다
+    draft = await detail(kim, draft_id)
+    assert [s["step_name"] for s in draft["steps"]] == STEPS
+    first, second = paragraphs(draft)
+    assert (first["status"], second["status"]) == ("supported", "uncited")
+    assert LIMIT in first["citations"][0]["quoted_text"]
+    assert draft["final_draft_json"]["missing_facts"] == ["계약 종료일"]
+    assert (await kim.post(f"/api/drafts/{draft_id}/run")).status_code == 409
+    ledger = await rows(owner, "SELECT DISTINCT task_id, purpose FROM token_usage_ledger")
+    assert ledger == [{"task_id": draft_id, "purpose": "draft"}]
+    assert (await events(owner)).count("DRAFT_STEP_EXECUTED") == 5
+
+    # 재검증이 남긴 해시로 배정 검토자가 승인할 수 있다.
+    rev = await api.client("rev")
+    me = {"reviewer_id": await user_id(owner, "rev")}
+    assert (await rev.post(f"/api/drafts/{draft_id}/assign-reviewer", json=me)).status_code == 204
+    body = {"expected_content_sha256": draft["verified_content_sha256"]}
+    assert (await rev.post(f"/api/drafts/{draft_id}/approve", json=body)).status_code == 200
+
+
+async def test_private_document_tokens_become_case_aliases(api: Api) -> None:
+    script, kim = Script(api), await api.client("kim")
+    script.facts = lambda p: {**STRUCTURED, "queries": ["임대인과 임차인의 주택 계약 목적"]}
+    span = "임대인 [케이스:임대인1]과 임차인 [케이스:임차인1]는"
+    script.draft = lambda p: draft_of(paragraph("계약을 맺었다.", cite(p, span)))
+    document = (await confirm(kim, await upload(kim))).json()["document_id"]
+    draft_id = await make_draft(kim, document)
+    assert (await finish(kim, draft_id))["status"] == "PENDING_REVIEWER_APPROVAL"
+    everything = "".join(p for group in script.prompts.values() for p in group)
+    assert "문서: 문서1 " in everything and "[인물" not in everything
+    (cited,) = paragraphs(await detail(kim, draft_id))[0]["citations"]
+    assert cited["quoted_text"] == "임대인 [인물A]과 임차인 [인물B]는"
+    assert cited["quote"] == span
+    stored = (await kim.get(f"/api/documents/{document}")).json()["text"]
+    assert stored[cited["char_start"] : cited["char_end"]] == cited["quoted_text"]
+
+
+# ── 근거 격리 ────────────────────────────────────────────────────────────────
+
+
+async def test_unproven_paragraphs_never_reach_the_body(api: Api) -> None:
+    script, kim = Script(api), await api.client("kim")
+
+    def draft(p: str) -> Any:
+        good = cite(p, LIMIT)
+        return draft_of(
+            paragraph("맞는 인용.", good, {**good, "quoted_span": "지어낸 구절을 덧붙였다"}),
+            paragraph("틀린 인용뿐인 주장.", {**good, "quoted_span": "10분의 1의 금액을 초과"}),
+            paragraph("[케이스:보증인9]이 책임진다.", good),
+            paragraph("민법 제750조에 따라 배상해야 한다."),
+        )
+
+    script.draft = draft
+    draft_id = await make_draft(kim)
+    await finish(kim, draft_id)
+    shown = await detail(kim, draft_id)
+    assert [(p["text"], p["status"]) for p in paragraphs(shown)] == [
+        ("맞는 인용.", "supported"),
+        ("민법 제750조에 따라 배상해야 한다.", "needs_source"),
+    ]
+    assert [e["reason"] for e in shown["final_draft_json"]["excluded"]] == [
+        "CITATION_REJECTED",
+        "UNKNOWN_ALIAS",
+    ]
+    generated = next(s for s in shown["steps"] if s["step_name"] == "DRAFT_GENERATION")
+    assert generated["citation_report"]["reject_reasons"] == ["SPAN_MISMATCH"] * 2
+
+
+async def test_draft_without_any_proven_paragraph_fails(api: Api) -> None:
+    script, kim = Script(api), await api.client("kim")
+    script.draft = lambda p: draft_of(paragraph("근거 없는 글"))
+    draft_id = await make_draft(kim)
+    body = await finish(kim, draft_id)
+    assert (body["status"], body["resume_step"]) == ("FAILED", "DRAFT_GENERATION")
+    assert body["stopped"] == {"error": "CITATION_VERIFICATION_FAILED"}
+    assert (await detail(kim, draft_id))["final_draft_json"] is None
+
+
+async def test_verifier_sees_only_pairs_and_its_verdict_is_shown(api: Api) -> None:
+    script, kim = Script(api), await api.client("kim")
+    script.verdict = "CONTRADICTED"
+    draft_id = await make_draft(kim)
+    await finish(kim, draft_id)
+    (prompt,) = script.prompts[STEPS[4]]
+    assert "claim" in prompt and "보증금을 돌려주지" not in prompt and "<sources>" not in prompt
+    first = paragraphs(await detail(kim, draft_id))[0]
+    assert first["status"] == first["citations"][0]["verdict"].lower() == "contradicted"
+
+
+def test_missing_and_conflicting_verdicts_take_the_worse_side() -> None:
+    citation = {
+        "document_id": "d",
+        "canonical_citation_id": "u",
+        "quoted_text": "q",
+        "quote": "q",
+        "char_start": 0,
+        "char_end": 1,
+        "span_sha256": "0",
+    }
+    content = DraftContent.model_validate(
+        {
+            "title": "t",
+            "sections": [
+                {
+                    "heading": "h",
+                    "paragraphs": [
+                        {"text": "x", "citations": [{"id": f"c{i}", **citation} for i in (1, 2)]},
+                        {"text": "y", "citations": [{"id": "c3", **citation}]},
+                    ],
+                }
+            ],
+            "excluded": [],
+            "missing_facts": [],
+        }
+    )
+    given = [(1, "SUPPORTED"), (2, "CONTRADICTED"), (2, "SUPPORTED"), (9, "SUPPORTED")]
+    result = apply_verdicts(
+        content, [PairVerdict(n=n, verdict=Verdict(v), reason="") for n, v in given]
+    )
+    assert [c.verdict for _, c in result.citations()] == [
+        "SUPPORTED",
+        "CONTRADICTED",
+        "INSUFFICIENT",
+    ]
+    assert [p.status for p in result.sections[0].paragraphs] == ["contradicted", "insufficient"]
+
+
+async def test_tampered_quote_is_removed_before_verification(api: Api, owner: AsyncEngine) -> None:
+    Script(api)
+    kim = await api.client("kim")
+    draft_id = await make_draft(kim)
+    for _ in STEPS[:4]:
+        await step(kim, draft_id)
+    async with owner.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE draft_runs SET final_draft_json = jsonb_set(final_draft_json, "
+                "'{sections,0,paragraphs,0,citations,0,quoted_text}', '\"바뀐 구절\"')"
+            )
+        )
+    await step(kim, draft_id)
+    shown = await detail(kim, draft_id)
+    assert [p["status"] for p in paragraphs(shown)] == ["uncited"]
+    assert shown["final_draft_json"]["excluded"][0]["reason"] == "CITATION_REJECTED"
+
+
+# ── 중단과 재개 ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("stopped_at", [0, 2, 3, 4])
+async def test_budget_pause_resumes_at_the_same_step(
+    api: Api, owner: AsyncEngine, stopped_at: int
+) -> None:
+    script, kim = Script(api), await api.client("kim")
+    draft_id = await make_draft(kim)
+    for _ in range(stopped_at):
+        await step(kim, draft_id)
+    before = script.calls
+    await set_policies(owner, draft_agent=1)
+    for _ in range(2):  # 상한을 올리지 않고 다시 눌러도 비용 없이 같은 자리에 멈춘다
+        body = await step(kim, draft_id)
+        assert (body["status"], body["resume_step"]) == ("PAUSED_BUDGET", STEPS[stopped_at])
+        assert body["stopped"]["report"]["exceeded_scope"] == "draft_agent"
+    assert script.calls == before
+    await set_policies(owner)
+    assert (await finish(kim, draft_id))["status"] == "PENDING_REVIEWER_APPROVAL"
+    assert script.calls == 4
+    assert [s["error"] for s in (await detail(kim, draft_id))["steps"]].count(
+        "TASK_BUDGET_EXCEEDED"
+    ) == 2
+
+
+async def test_provider_failure_can_be_retried(api: Api) -> None:
+    script, kim = Script(api), await api.client("kim")
+    normal = script.issues
+
+    def fail(_: str) -> Any:
+        raise ProviderError("claude", "down", status=500)
+
+    script.issues = fail
+    draft_id = await make_draft(kim)
+    body = await finish(kim, draft_id)
+    assert (body["status"], body["resume_step"]) == ("FAILED", "ISSUE_CHECKLIST")
+    script.issues = normal
+    assert (await finish(kim, draft_id))["status"] == "PENDING_REVIEWER_APPROVAL"
+    assert len(script.prompts[STEPS[0]]) == 1
+
+
+async def test_malformed_output_is_asked_again_once(api: Api) -> None:
+    script, kim = Script(api), await api.client("kim")
+    script.facts = lambda p: STRUCTURED if "형식에 맞지" in p else "{}"
+    script.issues = lambda p: "{}"
+    draft_id = await make_draft(kim)
+    assert (await step(kim, draft_id))["status"] == "RETRIEVAL"
+    body = await finish(kim, draft_id)
+    assert body["stopped"] == {"error": "LLM_RESPONSE_INVALID"}
+    assert [len(script.prompts[s]) for s in STEPS[:3]] == [2, 0, 2]
+    # 다시 시도할 때 캐시에 남은 틀린 응답을 받지 않는다.
+    script.issues = lambda p: ISSUES
+    assert (await step(kim, draft_id))["status"] == "DRAFT_GENERATION"
+
+
+async def test_one_run_never_exceeds_six_calls(api: Api) -> None:
+    script, kim = Script(api), await api.client("kim")
+    normal = {s: getattr(script, s) for s in ("facts", "issues", "draft", "verify")}
+    for name, answer in normal.items():
+        setattr(
+            script,
+            name,
+            lambda p, answer=answer: answer(p) if "형식에 맞지" in p else "{}",
+        )
+    draft_id = await make_draft(kim)
+    body = await finish(kim, draft_id)
+    assert (body["status"], body["resume_step"]) == ("FAILED", "DRAFT_GENERATION")
+    assert script.calls == 5
+
+
+async def test_incomplete_or_unmasked_output_is_not_stored(api: Api, owner: AsyncEngine) -> None:
+    script, kim = Script(api), await api.client("kim")
+    script.facts = lambda p: {**STRUCTURED, "dispute": "연락처 010-1234-5678"}
+    draft_id = await make_draft(kim)
+    assert (await step(kim, draft_id))["stopped"] == {"error": "UNMASKED_PII"}
+    assert "1234-5678" not in str(await rows(owner, "SELECT * FROM draft_steps"))
+    api.provider.stop_reason = "max_tokens"
+    assert (await step(kim, draft_id))["stopped"] == {"error": "LLM_RESPONSE_INCOMPLETE"}
+
+
+async def test_same_draft_cannot_run_twice_at_once(api: Api) -> None:
+    script, kim = Script(api), await api.client("kim")
+    draft_id = await make_draft(kim)
+    started, release = asyncio.Event(), asyncio.Event()
+    generate = api.provider.generate
+
+    async def slow(*args: Any) -> Any:
+        started.set()
+        await release.wait()
+        return await generate(*args)
+
+    api.provider.generate = slow  # type: ignore[method-assign]
+    first = asyncio.create_task(step(kim, draft_id))
+    await started.wait()
+    res = await kim.post(f"/api/drafts/{draft_id}/run")
+    assert (res.status_code, res.json()["code"]) == (409, "DRAFT_BUSY")
+    release.set()
+    assert (await first)["status"] == "RETRIEVAL"
+    assert script.calls == 1
+
+
+async def test_configuration_errors_leave_the_draft_as_is(
+    api: Api, owner: AsyncEngine, runtime: AsyncEngine
+) -> None:
+    kim = await api.client("kim")
+    draft_id = await make_draft(kim)
+    await set_policies(owner, draft_agent={"calibration_status": "pending", "max_tokens": None})
+    res = await kim.post(f"/api/drafts/{draft_id}/run")
+    assert (res.status_code, res.json()["code"]) == (503, "CALIBRATION_REQUIRED")
+    mock = DraftWorkflowEngine(
+        runtime, api.svc.workflow._retriever, gateway(runtime, llm_mode="mock")
+    )
+    object.__setattr__(api.svc, "workflow", mock)
+    res = await kim.post(f"/api/drafts/{draft_id}/run")
+    assert (res.status_code, res.json()["code"]) == (503, "MOCK_MODE")
+    assert (await detail(kim, draft_id))["status"] == "FACT_STRUCTURING"
+    assert await rows(owner, "SELECT id FROM draft_steps") == []
+
+
+async def test_only_author_or_assigned_reviewer_can_run(api: Api, owner: AsyncEngine) -> None:
+    script = Script(api)
+    kim, lee, rev = [await api.client(n) for n in ("kim", "lee", "rev")]
+    draft_id = await make_draft(kim)
+    url = f"/api/drafts/{draft_id}"
+    for other in (lee, rev, await api.client("root")):
+        assert (await other.post(f"{url}/run")).status_code == 403
+    assert script.calls == 0
+    me = {"reviewer_id": await user_id(owner, "rev")}
+    assert (await kim.post(f"{url}/assign-reviewer", json=me)).status_code == 204
+    assert (await step(rev, draft_id))["status"] == "RETRIEVAL"
+    assert (await kim.post(f"/api/drafts/{uuid.uuid4()}/run")).status_code == 404
+
+
+# ── 수정 ─────────────────────────────────────────────────────────────────────
+
+
+async def test_direct_edit_must_be_verified_again(api: Api, owner: AsyncEngine) -> None:
+    script = Script(api)
+    kim, lee, rev = [await api.client(n) for n in ("kim", "lee", "rev")]
+    draft_id = await make_draft(kim)
+    url = f"/api/drafts/{draft_id}"
+    await finish(kim, draft_id)
+    me = {"reviewer_id": await user_id(owner, "rev")}
+    assert (await kim.post(f"{url}/assign-reviewer", json=me)).status_code == 204
+    before = await detail(kim, draft_id)
+    good = as_edit(before)
+
+    async def edit(client: httpx.AsyncClient, body: dict[str, Any]) -> tuple[int, str | None]:
+        res = await client.post(f"{url}/edit", json=body)
+        return res.status_code, res.json()["code"] if res.content else None
+
+    def with_text(value: str, ids: list[str] | None = None) -> dict[str, Any]:
+        item = {"text": value, "citation_ids": ids or []}
+        return {**good, "sections": [{"heading": "요구", "paragraphs": [item]}]}
+
+    assert await edit(lee, good) == (403, "FORBIDDEN")
+    assert await edit(rev, good) == (403, "FORBIDDEN")
+    assert await edit(kim, with_text("홍길동은 갚아라")) == (409, "PII_CONFIRMATION_REQUIRED")
+    phone = {**with_text("010-1234-5678 로 연락"), "pii_confirmed": True}
+    assert await edit(kim, phone) == (422, "UNMASKED_PII")
+    assert await edit(kim, with_text("[케이스:보증인3]은")) == (422, "INVALID_BINDING")
+    assert await edit(kim, with_text("인용을 만든다", ["c9"])) == (422, "INVALID_BINDING")
+    stale = {**good, "expected_content_sha256": "0" * 64}
+    assert await edit(kim, stale) == (409, "VERSION_CONFLICT")
+
+    script.verdict = "INSUFFICIENT"
+    assert await edit(kim, with_text("한도는 10분의 1이다.", ["c1"])) == (204, None)
+    during = await detail(kim, draft_id)
+    assert during["status"] == "INDEPENDENT_VERIFICATION"
+    assert during["verified_content_sha256"] is None
+    old = {"expected_content_sha256": before["verified_content_sha256"]}
+    assert (await rev.post(f"{url}/approve", json=old)).status_code == 409
+    assert (await step(kim, draft_id))["status"] == "PENDING_REVIEWER_APPROVAL"
+    assert (await rev.post(f"{url}/approve", json=old)).json()["code"] == "VERSION_CONFLICT"
+    assert paragraphs(await detail(kim, draft_id))[0]["status"] == "insufficient"
+    assert "한도는 10분의 1이다." in script.prompts[STEPS[4]][-1]
+
+
+async def test_rejected_draft_is_revised_from_generation(api: Api, owner: AsyncEngine) -> None:
+    script = Script(api)
+    kim, rev = await api.client("kim"), await api.client("rev")
+    draft_id = await make_draft(kim)
+    url = f"/api/drafts/{draft_id}"
+    await finish(kim, draft_id)
+    assert (await kim.post(f"{url}/revise", json={})).status_code == 409  # 반려된 것만
+    me = {"reviewer_id": await user_id(owner, "rev")}
+    assert (await rev.post(f"{url}/assign-reviewer", json=me)).status_code == 204
+    feedback = {"feedback": "이행 기한을 적어 주세요"}
+    assert (await rev.post(f"{url}/reject", json=feedback)).status_code == 204
+    assert (await rev.post(f"{url}/revise", json={})).status_code == 403
+    res = await kim.post(f"{url}/revise", json={"instruction": "홍길동 부분만 고쳐라"})
+    assert res.json()["code"] == "PII_CONFIRMATION_REQUIRED"
+    spans = [{"start": 0, "end": 3, "kind": "인물"}]
+    body = {"instruction": "홍길동 부분만 고쳐라", "pii_spans": spans}
+    assert (await kim.post(f"{url}/revise", json=body)).status_code == 204
+    assert (await finish(kim, draft_id))["status"] == "PENDING_REVIEWER_APPROVAL"
+    assert [len(script.prompts[s]) for s in STEPS] == [1, 0, 1, 2, 2]
+    first, second = script.prompts[STEPS[3]]
+    assert "<previous_draft>" not in first
+    for expected in ("이행 기한을 적어", "[지시:인물A] 부분만", "증액 한도를 지켜야"):
+        assert expected in second

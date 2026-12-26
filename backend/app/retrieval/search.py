@@ -165,6 +165,12 @@ class HybridRetriever:
                 scores[chunk_id] = scores.get(chunk_id, 0.0) + idf * tf * (_K1 + 1) / (tf + norm)
         return sorted(scores, key=lambda c: (-scores[c], str(c)))[: self.config.top_k]
 
+    async def load(self, conn: AsyncConnection, ids: Sequence[uuid.UUID]) -> list[RetrievedChunk]:
+        """앞서 찾은 청크를 순서대로 다시 읽는다. 없어진 것은 빼고 돌려준다."""
+        rows = await conn.scalars(select(DocumentChunk.id).where(DocumentChunk.id.in_(ids)))
+        present = set(rows)
+        return (await self._load(conn, [i for i in ids if i in present], []))[0]
+
     @staticmethod
     async def _load(
         conn: AsyncConnection, ids: list[uuid.UUID], groups: list[set[str]]

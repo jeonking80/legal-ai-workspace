@@ -70,7 +70,7 @@ def test_bound_quote_resolves_to_the_document_offset() -> None:
     verifier = CitationVerifier({chunk: [unit]}, {document: {a: t for t, a in aliases.items()}})
 
     def check(quote: str) -> VerifiedCitation | RejectReason:
-        return verifier._check(
+        return verifier.check(
             Citation(
                 chunk_id=str(chunk), canonical_citation_id=unit.canonical_id, quoted_span=quote
             )

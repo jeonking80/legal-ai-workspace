@@ -20,6 +20,7 @@ from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.agents.drafts import DraftService
+from app.agents.workflow import DraftWorkflowEngine
 from app.api.deps import SESSION_COOKIE, Services
 from app.core.auth import create_user
 from app.core.config import REPO_ROOT, Settings
@@ -187,6 +188,8 @@ async def api(owner: AsyncEngine, runtime: AsyncEngine, tmp_path: Path) -> Async
     )
     provider = AnswerProvider()
     store = EphemeralReviewStore()
+    retriever = HybridRetriever(config, embedder, TOKENIZER)
+    llm = gateway(runtime, provider)
     app = create_app()
     svc = Services(
         settings=Settings(),
@@ -194,9 +197,8 @@ async def api(owner: AsyncEngine, runtime: AsyncEngine, tmp_path: Path) -> Async
         breaker=breaker(runtime),
         documents=DocumentService(runtime, store, indexer),
         drafts=DraftService(runtime, store),
-        qa=QaService(
-            runtime, HybridRetriever(config, embedder, TOKENIZER), gateway(runtime, provider)
-        ),
+        qa=QaService(runtime, retriever, llm),
+        workflow=DraftWorkflowEngine(runtime, retriever, llm),
         pii=lambda: pii_engine("홍길동", "김철수"),
     )
     app.state.services = svc

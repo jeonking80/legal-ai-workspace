@@ -8,7 +8,9 @@ from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from starlette.datastructures import UploadFile
 
+from app.agents.content import EditedDraft
 from app.agents.drafts import PSEUDONYM_NOTICE, DraftType
+from app.agents.states import DraftStatus
 from app.api.deps import SESSION_COOKIE, ReviewerDep, ServicesDep, UserDep, WorkerDep
 from app.core import auth
 from app.core.errors import AppError
@@ -20,6 +22,10 @@ from app.qa.service import MAX_QUESTION_CHARS, QaResult, prepare_text
 router = APIRouter(prefix="/api")
 # 멀티파트 경계·헤더 여유분
 MAX_REQUEST_BYTES = MAX_FILE_BYTES + 64 * 1024
+
+
+_NORMALIZE = BeforeValidator(lambda v: normalize(v) if isinstance(v, str) else v)
+Normalized = Annotated[str, _NORMALIZE]
 
 
 class _Body(BaseModel):
@@ -152,7 +158,7 @@ async def get_document(document_id: uuid.UUID, user: UserDep, svc: ServicesDep) 
 class QuestionBody(_Body):
     question: Annotated[
         str,
-        BeforeValidator(lambda v: normalize(v) if isinstance(v, str) else v),
+        _NORMALIZE,
         Field(min_length=2, max_length=MAX_QUESTION_CHARS),
     ]
 
@@ -187,7 +193,7 @@ async def ask(body: AskBody, user: WorkerDep, svc: ServicesDep) -> QaResult:
 class PiiCheckBody(_Body):
     text: Annotated[
         str,
-        BeforeValidator(lambda v: normalize(v) if isinstance(v, str) else v),
+        _NORMALIZE,
         Field(min_length=1, max_length=10_000),
     ]
 
@@ -208,7 +214,7 @@ async def check_text_pii(body: PiiCheckBody, _: WorkerDep, svc: ServicesDep) -> 
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Facts = Annotated[
     str,
-    BeforeValidator(lambda v: normalize(v) if isinstance(v, str) else v),
+    _NORMALIZE,
     Field(min_length=10, max_length=10_000),
 ]
 
@@ -296,10 +302,69 @@ async def approve_draft(
     return {"status": "APPROVED", "pseudonym_notice": PSEUDONYM_NOTICE}
 
 
+@router.post("/drafts/{draft_id}/run")
+async def run_draft(draft_id: uuid.UUID, user: WorkerDep, svc: ServicesDep) -> dict[str, Any]:
+    """한 단계만 실행한다. status 가 실행 단계인 동안 되풀이해 부른다."""
+    return await svc.workflow.run(user, draft_id)
+
+
+class EditedParagraphBody(_Body):
+    text: Annotated[Normalized, Field(min_length=1, max_length=3_000)]
+    citation_ids: list[str] = Field(default_factory=list, max_length=20)
+
+
+class EditedSectionBody(_Body):
+    heading: Annotated[Normalized, Field(max_length=200)]
+    paragraphs: list[EditedParagraphBody] = Field(max_length=50)
+
+
+class EditBody(_Body):
+    expected_content_sha256: Sha256
+    title: Annotated[Normalized, Field(min_length=1, max_length=200)]
+    sections: list[EditedSectionBody] = Field(min_length=1, max_length=30)
+    # 탐지된 부분이 개인정보가 아니라고 사용자가 확인했음. 번호·이메일 형식은 그래도 막는다.
+    pii_confirmed: bool = False
+
+
+@router.post("/drafts/{draft_id}/edit", status_code=204)
+async def edit_draft(
+    draft_id: uuid.UUID, body: EditBody, user: WorkerDep, svc: ServicesDep
+) -> None:
+    await svc.workflow.check_editable(user, draft_id, DraftStatus.USER_EDITING)
+    edited = EditedDraft.model_validate(
+        body.model_dump(exclude={"expected_content_sha256", "pii_confirmed"})
+    )
+    pii = await asyncio.to_thread(svc.pii)
+    await prepare_text(pii, "\n".join(edited.texts()), [] if body.pii_confirmed else None, "초안")
+    await svc.workflow.edit(user, draft_id, edited, body.expected_content_sha256)
+
+
+class ReviseBody(_Body):
+    instruction: Annotated[
+        str | None,
+        _NORMALIZE,
+        Field(max_length=2_000),
+    ] = None
+    pii_spans: list[SpanModel] | None = Field(default=None, max_length=200)
+
+
+@router.post("/drafts/{draft_id}/revise", status_code=204)
+async def revise_draft(
+    draft_id: uuid.UUID, body: ReviseBody, user: WorkerDep, svc: ServicesDep
+) -> None:
+    await svc.workflow.check_editable(user, draft_id, DraftStatus.DRAFT_GENERATION)
+    instruction = None
+    if body.instruction:
+        pii = await asyncio.to_thread(svc.pii)
+        confirmed = None if body.pii_spans is None else [s.to_span() for s in body.pii_spans]
+        instruction = await prepare_text(pii, body.instruction, confirmed, "지시")
+    await svc.workflow.revise(user, draft_id, instruction)
+
+
 class RejectBody(_Body):
     feedback: Annotated[
         str,
-        BeforeValidator(lambda v: normalize(v) if isinstance(v, str) else v),
+        _NORMALIZE,
         Field(min_length=2, max_length=2_000),
     ]
     pii_spans: list[SpanModel] | None = Field(default=None, max_length=200)

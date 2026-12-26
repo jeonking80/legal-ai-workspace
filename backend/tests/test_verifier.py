@@ -230,10 +230,10 @@ def test_narrowing_never_leaves_the_given_chunk_or_parent() -> None:
         chunk_id=str(CHUNK), canonical_citation_id="c:제1조", quoted_span="차임을 매월 지급한다"
     )
     verifier = CitationVerifier({CHUNK: [parent, sibling]})
-    assert verifier._check(citation) is RejectReason.SPAN_MISMATCH
+    assert verifier.check(citation) is RejectReason.SPAN_MISMATCH
     # 항과 호 모두에 있으면 가장 좁은 단위로 적는다.
     wide = UnitRef(uuid.uuid4(), DOC, "c:제1조:제1항", "① 1. 차임을 매월 지급한다", 20)
     narrow = UnitRef(uuid.uuid4(), DOC, "c:제1조:제1항:제1호", "1. 차임을 매월 지급한다", 22)
-    found = CitationVerifier({CHUNK: [parent, wide, narrow]})._check(citation)
+    found = CitationVerifier({CHUNK: [parent, wide, narrow]}).check(citation)
     assert isinstance(found, VerifiedCitation)
     assert (found.canonical_citation_id, found.char_start) == ("c:제1조:제1항:제1호", 25)

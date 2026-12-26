@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from starlette.formparsers import MultiPartParser
 
 from app.agents.drafts import DraftService
+from app.agents.workflow import DraftWorkflowEngine
 from app.api.deps import Services
 from app.api.routes import MAX_REQUEST_BYTES, router
 from app.core.config import Settings
@@ -79,6 +80,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     tokenizer = await asyncio.to_thread(KeywordTokenizer)
     store = EphemeralReviewStore()
     documents = DocumentService(engine, store, Indexer(embedder, tokenizer))
+    retriever = HybridRetriever(config, embedder, tokenizer)
+    gateway = build_gateway(settings, engine)
     app.state.services = Services(
         settings=settings,
         engine=engine,
@@ -87,9 +90,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         ),
         documents=documents,
         drafts=DraftService(engine, store),
-        qa=QaService(
-            engine, HybridRetriever(config, embedder, tokenizer), build_gateway(settings, engine)
-        ),
+        qa=QaService(engine, retriever, gateway),
+        workflow=DraftWorkflowEngine(engine, retriever, gateway),
         pii=lazy_pii(settings),
     )
     purge = asyncio.create_task(_purge_loop(documents))

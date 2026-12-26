@@ -148,7 +148,7 @@ class CitationVerifier:
         for segment in answer.answer_segments:
             valid = []
             for citation in segment.citations:
-                result = self._check(citation)
+                result = self.check(citation)
                 if isinstance(result, RejectReason):
                     rejected.append(
                         RejectedCitation(claim=segment.claim, citation=citation, reason=result)
@@ -183,7 +183,7 @@ class CitationVerifier:
             rejected_citations=rejected,
         )
 
-    def _check(self, citation: Citation) -> VerifiedCitation | RejectReason:
+    def check(self, citation: Citation) -> VerifiedCitation | RejectReason:
         # 1. 허용 청크
         try:
             chunk_id = uuid.UUID(citation.chunk_id)
