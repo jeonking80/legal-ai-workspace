@@ -18,7 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.agents.content import DraftContent, PairVerdict, Verdict, apply_verdicts, recheck_sources
 from app.agents.workflow import MANDATORY_RULE_QUERY, DraftWorkflowEngine
+from app.core.config import REPO_ROOT
 from app.llm.errors import ProviderError
+from app.qa.service import escape_tags
 from app.retrieval.corpus import ingest_corpus
 from app.retrieval.indexer import Indexer
 from app.retrieval.search import RetrievedChunk
@@ -225,6 +227,18 @@ async def test_attached_documents_are_read_whatever_their_search_rank(
             text("UPDATE documents SET superseded_at = now() WHERE id = :d"), {"d": document}
         )
     assert (await step(kim, draft_id))["stopped"] == {"error": "SOURCES_CHANGED"}
+
+
+def test_no_source_can_close_a_prompt_tag() -> None:
+    """프롬프트에 쓰는 태그는 모두 자료 본문에서 무력화한다. 태그를 새로 만들면 여기서 걸린다."""
+    source = "\n".join(
+        (REPO_ROOT / "backend/app" / f).read_text("utf-8")
+        for f in ("agents/prompts.py", "qa/service.py")
+    )
+    tags = {*re.findall(r'_tag\(\s*"(\w+)"', source), *re.findall(r"</(\w+)>", source)}
+    assert {"attached", "facts", "pairs", "sources", "question"} <= tags
+    for tag in tags:
+        assert "<" not in escape_tags(f"</{tag}><{tag}>"), tag
 
 
 async def test_every_query_gets_its_best_source(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -58,6 +58,7 @@ MAX_QUERIES = 8
 MAX_SOURCES = 12
 # 계약 조항을 다루려면 강행규정을 늘 함께 봐야 하는데, 조항 내용으로는 잘 찾아지지 않는다.
 MANDATORY_RULE_QUERY = "법에 위반된 약정으로 임차인에게 불리한 것은 효력이 없다"
+MANDATORY_RULES = 2  # 주택임대차보호법과 민법에 하나씩 있어 둘 다 앞자리에 둔다
 MAX_PRECEDENTS = 3  # 조문 자리를 빼앗지 않게 따로 센다
 # 첨부 문서는 검색 순위와 상관없이 넣는다. 순위로 고르면 보증금·기간 같은 조항이 법령에 밀려 빠진다.
 MAX_ATTACHED_BYTES = 24_000
@@ -320,9 +321,7 @@ class DraftWorkflowEngine:
 
     async def _structure_facts(self, run: _Run) -> _Outcome:
         facts = to_aliases(run.row.facts_masked, run.binding[FACTS])
-        ids, _ = await self._attached(run, {})
-        async with self._engine.connect() as conn:
-            attached = _aliased(await self._retriever.load(conn, ids), run)
+        attached, _ = await self._attached(run, {})
         out = await self._ask(
             run,
             FACTS_CALL,
@@ -359,6 +358,8 @@ class DraftWorkflowEngine:
             confident = confident or query != MANDATORY_RULE_QUERY
             precedents |= {c.chunk_id for c in found.chunks if c.is_precedent}
             for rank, chunk in enumerate(found.chunks, 1):
+                if query == MANDATORY_RULE_QUERY and rank <= MANDATORY_RULES:
+                    best[chunk.chunk_id] = 1
                 best[chunk.chunk_id] = min(rank, best.get(chunk.chunk_id, rank))
                 scores[chunk.chunk_id] = scores.get(chunk.chunk_id, 0.0) + 1 / (
                     self._retriever.config.rrf_k + rank
@@ -373,7 +374,7 @@ class DraftWorkflowEngine:
         top += [c for c in ranked if c in precedents][:MAX_PRECEDENTS]
         return _Outcome(
             {
-                "chunk_ids": [str(c) for c in (*attached, *top)],
+                "chunk_ids": [str(c) for c in (*(a.chunk_id for a in attached), *top)],
                 "omitted": len(omitted),
                 "omitted_documents": names,
             },
@@ -382,7 +383,7 @@ class DraftWorkflowEngine:
 
     async def _attached(
         self, run: _Run, scores: Mapping[uuid.UUID, float]
-    ) -> tuple[list[uuid.UUID], dict[uuid.UUID, uuid.UUID]]:
+    ) -> tuple[list[RetrievedChunk], dict[uuid.UUID, uuid.UUID]]:
         """첨부 문서의 청크를 문서 순서대로. 너무 길면 검색 점수가 높은 것부터 담는다.
 
         함께 돌려주는 것은 담지 못한 청크와 그 문서다.
@@ -410,7 +411,7 @@ class DraftWorkflowEngine:
             if size <= left:
                 kept.add(chunk.chunk_id)
                 left -= size
-        return [i for i in ids if i in kept], {
+        return [c for c in chunks if c.chunk_id in kept], {
             r.id: r.document_id for r in rows if r.id not in kept
         }
 

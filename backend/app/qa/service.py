@@ -110,7 +110,7 @@ def escape_tags(text: str) -> str:
     """자료 본문이 구분 태그를 닫고 지시문으로 위장하지 못하게 한다."""
     return re.sub(
         r"<(?=/?(?:sources|source|units|text|references|question|facts|issues|missing_facts"
-        r"|previous_draft|reviewer_feedback|instruction|pairs)\b)",
+        r"|previous_draft|reviewer_feedback|instruction|pairs|attached)\b)",
         "〈",
         text,
     )
