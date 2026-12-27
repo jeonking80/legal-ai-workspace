@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import uuid
 from copy import deepcopy
 from typing import Any, cast
@@ -128,6 +129,12 @@ async def rule_change(owner: AsyncEngine, api: Api, stage: str) -> str:  # noqa:
             {"a": active.id, "b": config_id},
         )
     return cast(str, config_id)
+
+
+async def test_prepared_version_can_be_saved(api: Api, owner: AsyncEngine) -> None:  # noqa: F811
+    prepared = json.loads((REPO_ROOT / "evals/configs/v2.json").read_text(encoding="utf-8"))
+    res = await save(api, await body_for(owner, **prepared))
+    assert res.status_code == 201, res.text
 
 
 async def test_saved_version_is_new_and_not_yet_used(api: Api, owner: AsyncEngine) -> None:  # noqa: F811
