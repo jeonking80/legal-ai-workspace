@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, time, timedelta
+from datetime import date
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.audit import write_audit
 from app.core.auth import CurrentUser, ForbiddenError, lock_role
+from app.core.days import between
 from app.core.errors import AppError
 from app.db.models import AuditLog, Document, User, UserSession
 
@@ -48,11 +49,7 @@ class AdminConsole:
         query = select(AuditLog, User.name.label("actor")).outerjoin(
             User, User.id == AuditLog.actor_id
         )
-        # 달력의 양 끝은 하루를 더하거나 시각대를 옮기면 범위를 벗어난다. 조건이 없는 것과 같다.
-        if start and start > date.min:
-            query = query.where(AuditLog.created_at >= self._midnight(start))
-        if end and end < date.max:
-            query = query.where(AuditLog.created_at < self._midnight(end + timedelta(days=1)))
+        query = query.where(*between(AuditLog.created_at, start, end, self._tz))
         if event_type:
             query = query.where(AuditLog.event_type == event_type)
         if actor_id:
@@ -75,9 +72,6 @@ class AdminConsole:
             for r in rows[:PAGE]
         ]
         return {"items": items, "next": items[-1]["id"] if len(rows) > PAGE else None}
-
-    def _midnight(self, day: date) -> datetime:
-        return datetime.combine(day, time.min, self._tz)
 
     # ── 자료 버전 ────────────────────────────────────────────────────────────
 

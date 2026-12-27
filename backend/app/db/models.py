@@ -497,3 +497,53 @@ class DraftStep(Base):
     output_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB)
     citation_report: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = _now()
+
+
+_TASK_TYPES = "task_type IN ('qa','draft_notice','draft_opinion')"
+
+
+class WorkTask(Base):
+    """시간을 재는 과업. 초안은 draft_runs 와 id 가 같고, 완료는 승인이다."""
+
+    __tablename__ = "work_tasks"
+    __table_args__ = (
+        CheckConstraint(_TASK_TYPES, name="ck_work_task_type"),
+        CheckConstraint(
+            "(completed_at IS NULL) = (quality_passed IS NULL) AND completed_at >= started_at",
+            name="ck_work_task_completed",
+        ),
+        Index("ix_work_tasks_started", "started_at"),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    task_type: Mapped[str] = mapped_column(Text)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    quality_passed: Mapped[bool | None] = mapped_column(Boolean)
+
+
+class WorkTimeLog(Base):
+    """과업에 사람마다 실제로 쓴 시간. 초안은 작성자와 검토자가 따로 쌓인다."""
+
+    __tablename__ = "work_time_logs"
+    __table_args__ = (CheckConstraint("active_seconds >= 0", name="ck_work_time_active"),)
+    task_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("work_tasks.id"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    active_seconds: Mapped[int] = mapped_column(Integer)
+
+
+class RoiBaseline(Base):
+    """손으로 한 과업 한 건의 시간. 고치지 않고, 잘못 적은 것은 voided_at 으로 뺀다."""
+
+    __tablename__ = "roi_baselines"
+    __table_args__ = (
+        CheckConstraint(_TASK_TYPES, name="ck_baseline_task_type"),
+        CheckConstraint("seconds > 0", name="ck_baseline_seconds"),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    task_type: Mapped[str] = mapped_column(Text)
+    seconds: Mapped[int] = mapped_column(Integer)
+    note: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = _now()
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

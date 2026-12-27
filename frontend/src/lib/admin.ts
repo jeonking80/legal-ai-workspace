@@ -32,6 +32,8 @@ export const EVENTS: Record<string, string> = {
   TOKEN_HARD_STOP_RELEASED: "예산 중단 해제",
   RBAC_ROLE_UPDATED: "역할 변경",
   PII_RULE_UPDATED: "개인정보 규칙 변경",
+  ROI_BASELINE_ADDED: "손으로 한 시간 등록",
+  ROI_BASELINE_VOIDED: "손으로 한 시간 제외",
 };
 
 /** 대상과 세부 내용을 한 줄씩 */

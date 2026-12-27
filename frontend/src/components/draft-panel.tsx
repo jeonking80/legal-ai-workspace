@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { DraftDetailView, type CitedSpan } from "@/components/draft-detail";
 import { DraftIntake } from "@/components/draft-intake";
 import { Button, Notice } from "@/components/ui";
+import { useWorkTimer } from "@/components/use-work-timer";
 import { api, messageOf, type DocumentSummary, type DraftSummary, type User } from "@/lib/api";
 import { DOC_NAMES, STATUS_LABELS } from "@/lib/draft";
 
@@ -29,12 +30,22 @@ export function DraftPanel({
   onError: (error: unknown) => void;
 }) {
   const [view, setView] = useState<View>({ name: "list" });
+  const [submitted, setSubmitted] = useState(false); // 사실관계를 접수했다
+  const working = view.name === "draft" || (view.name === "new" && submitted);
+  const flush = useWorkTimer(view.name === "draft" ? view.id : null, working && user.role !== "admin", active);
   if (view.name === "new") {
     return (
       <DraftIntake
         documents={documents}
-        onCreated={(id) => setView({ name: "draft", id, autoStart: true })}
-        onCancel={() => setView({ name: "list" })}
+        onSubmitted={() => setSubmitted(true)}
+        onCreated={(id) => {
+          setView({ name: "draft", id, autoStart: true });
+          setSubmitted(false);
+        }}
+        onCancel={() => {
+          setView({ name: "list" });
+          setSubmitted(false);
+        }}
         onError={onError}
       />
     );
@@ -51,6 +62,7 @@ export function DraftPanel({
         onOpenDocument={onOpenDocument}
         onSpent={onSpent}
         onError={onError}
+        onApproving={flush}
         onBack={() => setView({ name: "list" })}
       />
     );

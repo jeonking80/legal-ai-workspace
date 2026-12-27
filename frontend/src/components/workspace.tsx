@@ -167,6 +167,11 @@ export function Workspace() {
           <Link href="/evals" className="rounded-md px-2 py-2 text-sm font-semibold text-act hover:bg-act-soft">
             평가
           </Link>
+          {user.role !== "practitioner" && (
+            <Link href="/roi" className="rounded-md px-2 py-2 text-sm font-semibold text-act hover:bg-act-soft">
+              성과
+            </Link>
+          )}
           {!canWork && (
             <Link href="/admin" className="rounded-md px-2 py-2 text-sm font-semibold text-act hover:bg-act-soft">
               관리
@@ -294,7 +299,13 @@ export function Workspace() {
               </div>
               <div id="panel-qa" role="tabpanel" aria-labelledby="tab-qa" hidden={tab !== "qa"}>
                 {canWork ? (
-                  <QaPanel documents={documents} onCite={cite} onSpent={refreshBudget} onError={handle} />
+                  <QaPanel
+                    active={tab === "qa"}
+                    documents={documents}
+                    onCite={cite}
+                    onSpent={refreshBudget}
+                    onError={handle}
+                  />
                 ) : (
                   <p className="p-5 text-sm text-mute">
                     관리자는 문서를 열람할 수 있고 질문은 할 수 없습니다. 다른 사람이 올린 문서를 열면 감사 기록이 남습니다.

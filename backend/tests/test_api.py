@@ -43,6 +43,8 @@ from app.retrieval.embedding import Segment
 from app.retrieval.indexer import Indexer
 from app.retrieval.keywords import KeywordTokenizer
 from app.retrieval.search import HybridRetriever
+from app.roi.console import RoiConsole
+from app.roi.work import WorkTimes
 from tests.helpers import CLAUDE, breaker, events, gateway, rows, set_policies, set_search
 from tests.test_pii import FakeNer
 
@@ -233,6 +235,8 @@ async def api(
         admin=AdminConsole(console, Settings().tz),
         admin_breaker=breaker(console),
         pii_rules=PiiRuleConsole(console, pii.model, REPO_ROOT / "evals"),
+        work=WorkTimes(runtime),
+        roi=RoiConsole(console, Settings().tz),
     )
     app.state.services = svc
     harness = Api(app, svc, provider)

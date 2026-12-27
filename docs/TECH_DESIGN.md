@@ -363,8 +363,9 @@ stateDiagram-v2
 | `token_usage_ledger` | `id (UUID PK)`, `task_id`, `purpose`, `provider`, `model`, `input_tokens`, `output_tokens`, `estimated_cost_usd`, `record_status ('actual'|'timeout_estimated'|'expired_estimated')`, `cache_hit (BOOL)`, `fallback_used (BOOL)`, `user_id`, `created_at` *(Append-only, `app_runtime` UPDATE/DELETE 회수)* |
 | `llm_response_cache` | `cache_key (CHAR(64) PK)`, `provider`, `model`, `response_json (JSONB)`, `input_tokens`, `output_tokens`, `created_at` *(실 API 마스킹 응답 전용, Replay Fixture와 물리 분리)* |
 | `embedding_cache` | `model_name (TEXT)`, `model_revision (TEXT)`, `text_sha256 (CHAR(64))`, `embedding (VECTOR(384))`, `created_at`, **`PRIMARY KEY (model_name, model_revision, text_sha256)`** |
-| `work_time_logs` | `id (UUID PK)`, `task_type ('qa'|'draft_notice'|'draft_opinion')`, `task_id`, `user_id (FK)`, `started_at`, `completed_at`, `active_seconds (INT)`, `is_baseline_manual (BOOL DEFAULT false)`, `quality_passed (BOOL NULL)` |
-| `roi_baselines` | `id (UUID PK)`, `task_type`, `manual_median_seconds (INT)`, `sample_count (INT)`, `notes`, `updated_by (FK users)`, `updated_at` |
+| `work_tasks` | `id (UUID PK — 초안은 draft_runs 와 같은 값)`, `task_type ('qa'|'draft_notice'|'draft_opinion')`, `user_id (FK)`, `started_at`, `completed_at (NULL)`, `quality_passed (BOOL NULL)` |
+| `work_time_logs` | `task_id (FK work_tasks)`, `user_id (FK)`, `active_seconds (INT)`, **`PRIMARY KEY (task_id, user_id)`** |
+| `roi_baselines` | `id (UUID PK)`, `task_type`, `seconds (INT)`, `note`, `created_by (FK users)`, `created_at`, `voided_at (NULL)` |
 | `audit_logs` | `id (BIGSERIAL PK)`, `event_type (TEXT)`, `actor_id (UUID NULL)`, `actor_role`, `target_type`, `target_id`, `detail_json (JSONB, 마스킹 전용)`, `created_at` *(Append-only, `app_runtime` UPDATE/DELETE 회수)* |
 
 ### 6.2 감사 로그 이벤트 유형 (`audit_logs.event_type`)
@@ -405,7 +406,9 @@ stateDiagram-v2
 | P3 | `GET /api/admin/documents` | 공개 자료의 모든 버전 조회 | **`admin`** |
 | P3 | `PUT /api/admin/budget/policies` · `POST /api/admin/budget/unlock` | 상한 조정 및 해제(`new_limit` 또는 `one_time_override_tokens` 필수) | **`admin`** *(P1~2 CLI 대행)* |
 | P3 | `GET /api/admin/users` · `PUT /api/admin/users/{id}/role` | 사용자 목록, 역할 변경 | **`admin`** |
-| P3 | `POST /api/roi/work-time` · `POST /api/roi/baselines` · `GET /api/roi/summary` | 작업 시간 기록, 수기 기준값 등록, E2E 단축률·오류 리포트 | 기록 인증 전체 / 기준값·요약 `reviewer`, `admin` |
+| P3 | `POST /api/roi/work` · `/work/{id}/time` · `/work/{id}/finish` | 질의응답 과업 시작, 실제 작업 시간 더하기, 질의응답 과업 끝내기 | `practitioner`, `reviewer`(자기 작업, 초안은 볼 수 있는 사람) |
+| P3 | `GET/POST /api/roi/baselines` · `POST /api/roi/baselines/{id}/void` | 손으로 한 시간 조회·등록·계산에서 빼기(감사 로그 필수) | `reviewer`, `admin` |
+| P3 | `GET /api/roi/summary` | 과업별 E2E·작업 시간 중앙값, 단축률, 표본 수 | `reviewer`, `admin` |
 
 ---
 
@@ -593,3 +596,8 @@ stateDiagram-v2
 | 6.3 역할 변경 | 관리자 행을 모두 잠근 거래 안에서 관리자 확인, 변경, 세션 삭제, 배정 해제, 감사 기록을 함께 한다. 자기 역할은 바꿀 수 없으므로 관리자는 늘 한 명 이상 남는다. 배정은 `release_reviews()`(주인 권한 함수)가 풀며, 검토자가 아닌 사용자의 승인·반려 전 초안에만 듣는다. 반려된 초안은 이력을 남기고, 작성자가 다시 낼 때 검토자가 아니면 배정을 푼다. 다시 내기와 겹치면 초안 행을 먼저 잠가 끝난 상태를 보고 푼다. 검토자 배정은 역할 변경과 같은 권고 잠금을 쓰고, 둘 다 역할 → 초안 순서로 잠근다. |
 | 5.x PII 정규식 | 표준 `re` 대신 `google-re2`. 식 50개, 하나에 200자까지. 되풀이해 찾는 시간은 문서마다 5초로 막고, 넘으면 예외를 덜 적용한다(더 많이 가린다). 빈 글에도 맞는 식은 거부하고 빈 구간은 모으지 않는다. 후보가 예외 하나에 완전히 들어갈 때만 빼며, 맞닿은 예외를 합치지 않는다. 규칙 저장과 되돌리기 모두 같은 기준을 통과해야 한다. 감사 기록에는 바뀐 개수와 점수만 남긴다. |
 | 6.4 감사 기록 조회 | 번호 기준으로 쪽을 나눠 그사이 기록이 쌓여도 겹치거나 빠지지 않는다. 날짜는 한국 시각이다. |
+| 6.1 `work_tasks` | 0011. 과업의 시작·완료와 사람마다 쓴 시간을 나눠 두 표에 둔다. 초안은 작성자와 검토자가 각자 시간을 쓰기 때문이다. `app_runtime` 은 시작 시각을 고치거나 기록을 지우지 못하고, `app_console` 은 조회만 한다. 0011 전에 만든 초안은 접수 시각이 없어 재지 않는다. |
+| 6.1 `roi_baselines` | 중앙값과 표본 수를 손으로 적는 대신 과업 한 건씩 등록하고 서버가 계산한다. 잘못 적은 값은 고치거나 지우지 않고 `voided_at` 으로 뺀다. |
+| 6.4 과업의 시작과 완료 | 초안은 `POST /api/drafts` 부터 승인까지다. 사실관계를 고쳐 다시 접수하면(`previous_id`) 처음 접수한 때부터 잰다. 질의응답은 질문을 쓰기 시작한 때부터 사용자가 답을 확인했다고(또는 얻지 못했다고) 알릴 때까지이고, 그사이 여러 번 물어도 한 과업이다. |
+| 6.4 품질 기준 | 초안은 검토자의 승인, 질의응답은 질문한 사람의 확인이다. 통과하지 못한 과업과 끝내지 않은 과업은 단축률에서 빼고 건수를 함께 보인다. |
+| 6.4 작업 시간 | 화면이 숨은 탭·다른 작업 탭·5분 넘게 멈춘 시간을 빼고 1분마다 보낸다. 서버는 한 사람의 합이 과업을 시작한 뒤 흐른 시간을 넘으면 거부한다. 초안은 두 사람의 합이라 E2E 시간보다 길 수 있다. 시간을 받지 못한 과업은 0초로 세지 않는다. 목표(35%)는 E2E 시간으로 판정하고, 어느 쪽이든 표본이 5건보다 적으면 참고값이라고 적는다. |

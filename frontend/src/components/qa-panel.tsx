@@ -3,6 +3,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { PiiCheckModal, type PiiCheck } from "@/components/pii-check";
 import { Button, Notice } from "@/components/ui";
+import { useWorkTimer } from "@/components/use-work-timer";
 import { api, ApiError, messageOf, type Citation, type DocumentSummary, type QaResult } from "@/lib/api";
 import { unitLabel } from "@/lib/citation";
 import { codePointLength, OffsetMap } from "@/lib/offsets";
@@ -28,11 +29,13 @@ const ABSTAIN: Record<string, string> = {
 };
 
 export function QaPanel({
+  active,
   documents,
   onCite,
   onSpent,
   onError,
 }: {
+  active: boolean;
   documents: DocumentSummary[];
   onCite: (citation: Citation) => void;
   onSpent: () => void;
@@ -46,6 +49,35 @@ export function QaPanel({
   const [error, setError] = useState("");
   const [cited, setCited] = useState("");
   const session = useRef<string | undefined>(undefined);
+  // 시간을 재는 과업. 질문을 쓰기 시작한 때부터 답을 확인했다고 알릴 때까지이고, 여러 번 물어도 하나다.
+  const [task, setTask] = useState<string | null>(null);
+  const [answered, setAnswered] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const starting = useRef<Promise<void> | null>(null);
+  const flush = useWorkTimer(task, task !== null, active);
+
+  function startTask(): Promise<void> {
+    setFinished(false);
+    if (task) return Promise.resolve();
+    starting.current ??= api
+      .startWork()
+      .then(({ task_id }) => setTask(task_id))
+      .catch(() => undefined) // 시간을 못 재도 질문은 할 수 있다
+      .finally(() => {
+        starting.current = null;
+      });
+    return starting.current;
+  }
+
+  function finishTask(id: string, found: boolean) {
+    void guarded(async () => {
+      await flush();
+      await api.finishWork(id, found);
+      setTask(null);
+      setAnswered(false);
+      setFinished(true);
+    });
+  }
 
   const mine = documents.filter((d) => !d.is_public_corpus);
   const selected = mine.filter((d) => !excluded.has(d.id));
@@ -66,6 +98,7 @@ export function QaPanel({
   }
 
   async function ask(text: string, spans?: PiiSpan[]) {
+    await startTask();
     const result = await api.ask({
       question: text,
       document_ids: selected.map((d) => d.id),
@@ -75,6 +108,7 @@ export function QaPanel({
     session.current = result.session_id;
     setResults((old) => [result, ...old]);
     setQuestion("");
+    setAnswered(true);
     setCheck(null);
     onSpent();
   }
@@ -117,7 +151,10 @@ export function QaPanel({
           id="question"
           rows={3}
           value={question}
-          onChange={(e) => setQuestion(e.target.value)}
+          onChange={(e) => {
+            setQuestion(e.target.value);
+            if (e.target.value.trim()) void startTask();
+          }}
           placeholder="예: 보증금은 한 번에 얼마까지 올릴 수 있나요?"
           className="mt-2 w-full resize-y rounded-md border border-line bg-paper px-3 py-2.5 text-base leading-relaxed"
         />
@@ -166,6 +203,25 @@ export function QaPanel({
       <p className="sr-only" role="status">
         {busy ? "답을 만들고 있습니다" : results.length > 0 ? "답변이 도착했습니다" : ""}
       </p>
+
+      {task && answered && (
+        <section aria-label="확인 마치기" className="mt-5 rounded-md border border-line bg-paper px-4 py-3">
+          <p className="text-sm">원문까지 확인했으면 알려 주세요. 질문을 쓰기 시작한 때부터 걸린 시간을 기록합니다.</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button variant="plain" disabled={busy} onClick={() => finishTask(task, true)}>
+              필요한 답을 확인했습니다
+            </Button>
+            <Button variant="quiet" disabled={busy} onClick={() => finishTask(task, false)}>
+              답을 얻지 못했습니다
+            </Button>
+          </div>
+        </section>
+      )}
+      {finished && (
+        <p role="status" className="mt-5 text-sm text-mute">
+          걸린 시간을 기록했습니다. 다음 질문부터 새로 잽니다.
+        </p>
+      )}
 
       {results.length === 0 ? (
         <p className="mt-8 text-sm leading-relaxed text-mute">

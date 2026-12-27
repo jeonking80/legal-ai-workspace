@@ -30,11 +30,14 @@ interface Pending {
 /** 사실관계 입력 → 개인정보 검수(필수) → 당사자 매칭. 확정하기 전에는 아무것도 저장하지 않는다. */
 export function DraftIntake({
   documents,
+  onSubmitted,
   onCreated,
   onCancel,
   onError,
 }: {
   documents: DocumentSummary[];
+  /** 서버가 사실관계를 접수했다. 작업 시간은 이때부터 잰다. */
+  onSubmitted: () => void;
   onCreated: (id: string) => void;
   onCancel: () => void;
   onError: (error: unknown) => void;
@@ -46,6 +49,7 @@ export function DraftIntake({
   const [binding, setBinding] = useState<BindingPreview | null>(null);
   const [picks, setPicks] = useState<Aliases>({});
   const [matched, setMatched] = useState(""); // picks 를 고를 때 본 글의 해시
+  const [previous, setPrevious] = useState<string | undefined>(undefined); // 앞서 접수한 번호
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -74,7 +78,14 @@ export function DraftIntake({
   function submit(event: FormEvent) {
     event.preventDefault();
     void guarded(async () => {
-      const created = await api.createDraft({ doc_type: type, facts, document_ids: attached });
+      const created = await api.createDraft({
+        doc_type: type,
+        facts,
+        document_ids: attached,
+        previous_id: previous,
+      });
+      setPrevious(created.draft_id);
+      onSubmitted();
       const map = new OffsetMap(created.facts);
       setMatched("");
       setPending({

@@ -22,6 +22,7 @@ from app.agents.workflow import DraftWorkflowEngine
 from app.api.admin import router as admin_router
 from app.api.deps import Services
 from app.api.evals import router as evals_router
+from app.api.roi import router as roi_router
 from app.api.routes import MAX_REQUEST_BYTES, router
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -42,6 +43,8 @@ from app.retrieval.embedding import E5Embedding
 from app.retrieval.indexer import Indexer
 from app.retrieval.keywords import KeywordTokenizer
 from app.retrieval.search import HybridRetriever
+from app.roi.console import RoiConsole
+from app.roi.work import WorkTimes
 
 logger = logging.getLogger(__name__)
 PURGE_INTERVAL_SECONDS = 60
@@ -114,6 +117,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         admin=AdminConsole(console, settings.tz),
         admin_breaker=console_breaker,
         pii_rules=PiiRuleConsole(console, pii.model, settings.evals_dir),
+        work=WorkTimes(engine),
+        roi=RoiConsole(console, settings.tz),
     )
     purge = asyncio.create_task(_purge_loop(documents))
     try:
@@ -132,6 +137,7 @@ def create_app() -> FastAPI:
     app.include_router(router)
     app.include_router(evals_router)
     app.include_router(admin_router)
+    app.include_router(roi_router)
 
     @app.exception_handler(AppError)
     @app.exception_handler(LLMGatewayError)

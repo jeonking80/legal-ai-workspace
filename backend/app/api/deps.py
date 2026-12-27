@@ -20,6 +20,8 @@ from app.llm.circuit_breaker import BudgetCircuitBreaker
 from app.pii.engine import PiiEngine
 from app.pii.rules import PiiRuleConsole
 from app.qa.service import QaService
+from app.roi.console import RoiConsole
+from app.roi.work import WorkTimes
 
 SESSION_COOKIE = "legalai_session"
 
@@ -41,6 +43,8 @@ class Services:
     admin: AdminConsole
     admin_breaker: BudgetCircuitBreaker
     pii_rules: PiiRuleConsole
+    work: WorkTimes
+    roi: RoiConsole
 
 
 def services(request: Request) -> Services:

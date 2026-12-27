@@ -248,6 +248,10 @@ test("초안을 쓰고, 반려를 반영하고, 승인까지 간다", async ({ p
   await approval.getByRole("button", { name: "승인" }).click();
   await expect(work(other)).toContainText("승인이 끝난 초안입니다");
   await expect(work(other)).toContainText("시스템 외부 수작업");
+  await other.goto("/roi");
+  const finished = other.getByRole("table", { name: "최근 끝낸 과업" }).getByRole("row", { name: /내용증명/ });
+  await expect(finished).toContainText("승인");
+  await expect(finished).not.toContainText("기록 없음");
   await context.close();
 });
 

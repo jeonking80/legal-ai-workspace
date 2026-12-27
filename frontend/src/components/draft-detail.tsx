@@ -52,6 +52,7 @@ export function DraftDetailView({
   onOpenDocument,
   onSpent,
   onError,
+  onApproving,
   onBack,
 }: {
   id: string;
@@ -62,6 +63,8 @@ export function DraftDetailView({
   onOpenDocument: (id: string) => void;
   onSpent: () => void;
   onError: (error: unknown) => void;
+  /** 승인하면 시간 기록이 닫히므로 그 전에 남은 시간을 보낸다. */
+  onApproving: () => Promise<void>;
   onBack: () => void;
 }) {
   const [draft, setDraft] = useState<DraftDetail | null>(null);
@@ -386,7 +389,10 @@ export function DraftDetailView({
           onClose={() => setApproving(false)}
           onApprove={() => {
             setApproving(false);
-            void act(() => api.approveDraft(id, draft.verified_content_sha256 ?? ""));
+            void act(async () => {
+              await onApproving();
+              await api.approveDraft(id, draft.verified_content_sha256 ?? "");
+            });
           }}
         />
       )}

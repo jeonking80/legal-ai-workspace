@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import uuid
@@ -22,10 +23,10 @@ from app.aiconfig.config import active_config
 from app.core.audit import write_audit
 from app.core.auth import CurrentUser, ForbiddenError, lock_role
 from app.core.errors import AppError
-from app.db.models import Document, DraftRun, DraftStep, User
+from app.db.models import Document, DraftRun, DraftStep, User, WorkTask
 from app.ingestion.documents import check_selectable, reject_unmasked, token_hints
 from app.pii.engine import PiiSpan, mask
-from app.pii.review_store import EphemeralReviewStore, ReviewSession
+from app.pii.review_store import EphemeralReviewStore, ReviewSession, ReviewSessionNotFoundError
 
 DraftType = Literal["notice", "review_opinion"]
 _PURPOSE = "draft"
@@ -75,6 +76,7 @@ def content_sha256(draft: Mapping[str, Any]) -> str:
 class _Intake:
     doc_type: DraftType
     document_ids: tuple[uuid.UUID, ...]
+    started_at: datetime
 
 
 class DraftService:
@@ -91,8 +93,16 @@ class DraftService:
         facts: str,
         document_ids: Sequence[uuid.UUID],
         detect: Callable[[str], Awaitable[list[PiiSpan]]],
+        previous_id: uuid.UUID | None = None,
     ) -> ReviewSession:
-        """원문은 메모리에만 둔다. 검수를 확정해야 같은 id 의 초안이 DB 에 생긴다."""
+        """원문은 메모리에만 둔다. 검수를 확정해야 같은 id 의 초안이 DB 에 생긴다.
+
+        previous_id: 사실관계를 고쳐 다시 접수하면 처음 접수한 때부터 시간을 잰다.
+        """
+        started_at = datetime.now(UTC)
+        if previous_id:
+            with contextlib.suppress(ReviewSessionNotFoundError):
+                started_at = self._store.get(previous_id, user.id, _PURPOSE).context.started_at
         async with self._engine.connect() as conn:
             private = await check_selectable(conn, user, document_ids)
         spans = await detect(facts)
@@ -103,7 +113,7 @@ class DraftService:
             text_spans=spans,
             title_spans=[],
             purpose=_PURPOSE,
-            context=_Intake(doc_type, tuple(private)),
+            context=_Intake(doc_type, tuple(private), started_at),
         )
 
     async def preview(
@@ -153,6 +163,17 @@ class DraftService:
                         status=DraftStatus.FACT_STRUCTURING,
                     )
                 )
+                # 시간을 재는 과업. 품질 기준은 검토자의 승인이다.
+                await conn.execute(
+                    insert(WorkTask).values(
+                        id=draft_id,
+                        task_type="draft_notice"
+                        if intake.doc_type == "notice"
+                        else "draft_opinion",
+                        user_id=user.id,
+                        started_at=intake.started_at,
+                    )
+                )
                 await write_draft_audit(
                     conn, user, draft_id, "DRAFT_CREATED", documents=len(intake.document_ids)
                 )
@@ -199,7 +220,7 @@ class DraftService:
             row = await load_draft(conn, draft_id)
             if user.role == "admin":
                 await write_draft_audit(conn, user, draft_id, "ADMIN_UPLOADED_DOC_VIEWED")
-            elif not _can_view(user, row):
+            elif not can_view(user, row):
                 raise ForbiddenError("이 초안을 볼 권한이 없습니다")
             steps = await conn.execute(
                 select(
@@ -260,8 +281,12 @@ class DraftService:
             stored = content_sha256(row.final_draft_json) if row.final_draft_json else None
             if not expected_sha256 == row.verified_content_sha256 == stored:
                 raise VersionConflictError("검증한 뒤 내용이 바뀌었습니다. 다시 확인해 주세요")
-            await update_draft(
-                conn, draft_id, status=DraftStatus.APPROVED, approved_at=datetime.now(UTC)
+            now = datetime.now(UTC)
+            await update_draft(conn, draft_id, status=DraftStatus.APPROVED, approved_at=now)
+            await conn.execute(
+                update(WorkTask)
+                .where(WorkTask.id == draft_id)
+                .values(completed_at=now, quality_passed=True)
             )
             # 근거가 남김없이 확인되지 않은 채 승인했다면 그 사실을 남긴다.
             content = DraftContent.model_validate(row.final_draft_json)
@@ -322,7 +347,7 @@ def _in_pool(row: Row[Any]) -> bool:
     return row.reviewer_id is None and row.status == DraftStatus.PENDING_REVIEWER_APPROVAL
 
 
-def _can_view(user: CurrentUser, row: Row[Any]) -> bool:
+def can_view(user: CurrentUser, row: Row[Any]) -> bool:
     if row.author_id == user.id:
         return True
     return user.role == "reviewer" and (row.reviewer_id == user.id or _in_pool(row))

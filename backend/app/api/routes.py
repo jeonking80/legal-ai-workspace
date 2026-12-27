@@ -224,12 +224,18 @@ class DraftBody(_Body):
     doc_type: DraftType
     facts: Facts
     document_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
+    previous_id: uuid.UUID | None = None
 
 
 @router.post("/drafts")
 async def create_draft(body: DraftBody, user: WorkerDep, svc: ServicesDep) -> dict[str, Any]:
     session = await svc.drafts.create(
-        user, body.doc_type, body.facts, body.document_ids, partial(_detect, svc)
+        user,
+        body.doc_type,
+        body.facts,
+        body.document_ids,
+        partial(_detect, svc),
+        body.previous_id,
     )
     return {
         "draft_id": session.id,

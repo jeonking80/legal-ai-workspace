@@ -333,6 +333,41 @@ export interface PiiRuleVersion {
   created_at: string;
   author: string | null;
 }
+export type TaskType = "qa" | "draft_notice" | "draft_opinion";
+export interface RoiType {
+  task_type: TaskType;
+  passed: number;
+  failed: number;
+  unfinished: number;
+  elapsed_median: number | null;
+  active_median: number | null;
+  active_count: number;
+  manual_count: number;
+  manual_median: number | null;
+  elapsed_saving: number | null;
+  active_saving: number | null;
+}
+export interface RoiSummary {
+  target: number;
+  types: RoiType[];
+  recent: {
+    id: string;
+    task_type: TaskType;
+    started_at: string;
+    quality_passed: boolean;
+    elapsed_seconds: number;
+    active_seconds: number;
+  }[];
+}
+export interface Baseline {
+  id: string;
+  task_type: TaskType;
+  seconds: number;
+  note: string;
+  created_at: string;
+  voided_at: string | null;
+  author: string;
+}
 interface Noted {
   note: string;
   pii_confirmed: boolean;
@@ -379,6 +414,10 @@ function post<T>(path: string, body: unknown = {}, method = "POST"): Promise<T> 
   });
 }
 
+function given(filter: object): string[][] {
+  return Object.entries(filter).flatMap(([k, v]) => (v ? [[k, String(v)]] : []));
+}
+
 export const api = {
   login: (email: string, password: string) => post<User>("/auth/login", { email, password }),
   logout: () => post<void>("/auth/logout"),
@@ -405,7 +444,7 @@ export const api = {
   checkTextPii: (text: string) => post<{ text: string; spans: PiiSpan[] }>("/pii/check", { text }),
   drafts: () => call<DraftSummary[]>("/drafts"),
   draft: (id: string) => call<DraftDetail>(`/drafts/${id}`),
-  createDraft: (body: { doc_type: DraftType; facts: string; document_ids: string[] }) =>
+  createDraft: (body: { doc_type: DraftType; facts: string; document_ids: string[]; previous_id?: string }) =>
     post<{ draft_id: string; facts: string; spans: PiiSpan[] }>("/drafts", body),
   previewDraft: (id: string, spans: PiiSpan[]) => post<BindingPreview>(`/drafts/${id}/preview`, { spans }),
   confirmDraft: (id: string, body: { spans: PiiSpan[]; facts_sha256: string; aliases: Aliases }) =>
@@ -457,10 +496,23 @@ export const api = {
     body: { sha256: string; correct: boolean; note: string; pii_confirmed: boolean },
   ) => post<void>(`/evals/datasets/${name}/items/${encodeURIComponent(item)}/review`, body),
   budget: () => call<BudgetItem[]>("/budget/status"),
-  auditLogs: (filter: AuditFilter & { before?: number }) => {
-    const given = Object.entries(filter).flatMap(([k, v]) => (v ? [[k, String(v)]] : []));
-    return call<{ items: AuditEntry[]; next: number | null }>(`/admin/audit-logs?${new URLSearchParams(given)}`);
-  },
+  startWork: () => post<{ task_id: string }>("/roi/work"),
+  // 화면을 닫는 중에도 끝까지 보낸다.
+  addWorkTime: (id: string, seconds: number) =>
+    call<void>(`/roi/work/${id}/time`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ seconds }),
+      keepalive: true,
+    }),
+  finishWork: (id: string, answered: boolean) => post<void>(`/roi/work/${id}/finish`, { answered }),
+  roiSummary: (period: { start?: string; end?: string }) =>
+    call<RoiSummary>(`/roi/summary?${new URLSearchParams(given(period))}`),
+  baselines: () => call<Baseline[]>("/roi/baselines"),
+  addBaseline: (body: Noted & { task_type: TaskType; seconds: number }) => post<{ id: string }>("/roi/baselines", body),
+  voidBaseline: (id: string) => post<void>(`/roi/baselines/${id}/void`),
+  auditLogs: (filter: AuditFilter & { before?: number }) =>
+    call<{ items: AuditEntry[]; next: number | null }>(`/admin/audit-logs?${new URLSearchParams(given(filter))}`),
   adminDocuments: () => call<CorpusVersion[]>("/admin/documents"),
   adminUsers: () => call<AdminUser[]>("/admin/users"),
   changeRole: (id: string, role: User["role"]) => post<void>(`/admin/users/${id}/role`, { role }, "PUT"),
