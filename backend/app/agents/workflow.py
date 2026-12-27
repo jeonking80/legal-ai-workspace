@@ -62,7 +62,10 @@ MAX_SOURCES = 15
 # 계약 조항을 다루려면 강행규정을 늘 함께 봐야 하는데, 조항 내용으로는 잘 찾아지지 않는다.
 MANDATORY_RULE_QUERY = "법에 위반된 약정으로 임차인에게 불리한 것은 효력이 없다"
 MANDATORY_RULES = 2  # 주택임대차보호법과 민법에 하나씩 있어 둘 다 앞자리에 둔다
-MAX_PRECEDENTS = 3  # 조문 자리를 빼앗지 않게 따로 센다
+MAX_PRECEDENTS = 3  # 판결 수. 조문 자리를 빼앗지 않게 따로 센다
+# 한 판결의 여러 판시사항을 함께 담되 길이로 묶어 요청 상한을 지킨다. 가장 긴 셋이 들어가는 크기다.
+MAX_PRECEDENT_BYTES = 11_600
+SIGNATURE = "서명란"
 # 첨부 문서는 검색 순위와 상관없이 넣는다. 순위로 고르면 보증금·기간 같은 조항이 법령에 밀려 빠진다.
 MAX_ATTACHED_BYTES = 24_000
 EDIT, REVISE = "USER_EDITING", "AI_REVISION"
@@ -353,7 +356,7 @@ class DraftWorkflowEngine:
         scores: dict[uuid.UUID, float] = {}
         best: dict[uuid.UUID, int] = {}
         private: dict[uuid.UUID, float] = {}
-        precedents: set[uuid.UUID] = set()
+        precedents: dict[uuid.UUID, RetrievedChunk] = {}
         confident = False
         for query in queries:
             encoded = await asyncio.to_thread(run.retriever.encode, query)
@@ -370,10 +373,12 @@ class DraftWorkflowEngine:
             if not run.retriever.is_confident(found):
                 continue
             confident = confident or query != MANDATORY_RULE_QUERY
-            precedents |= {c.chunk_id for c in found.chunks if c.is_precedent}
+            precedents |= {c.chunk_id: c for c in found.chunks if c.is_precedent}
             # 조문을 적어 찾았는데 그 조문을 인용한 다른 조문이 1위가 되기도 한다.
             named = _named_articles(query, {c.title for c in found.chunks})
             for rank, chunk in enumerate(found.chunks, 1):
+                if _is_signature(chunk):
+                    continue
                 mandatory = query == MANDATORY_RULE_QUERY and rank <= MANDATORY_RULES
                 if mandatory or _is_named(chunk, named):
                     best[chunk.chunk_id] = 1
@@ -388,7 +393,7 @@ class DraftWorkflowEngine:
         # 점수만 더하면 여러 질의에 두루 걸린 조문이 앞을 다 차지한다. 질의마다 1위부터 담는다.
         ranked = sorted(scores, key=lambda c: (best[c], -scores[c], str(c)))
         top = [c for c in ranked if c not in precedents][:MAX_SOURCES]
-        top += [c for c in ranked if c in precedents][:MAX_PRECEDENTS]
+        top += _pick_precedents([precedents[c] for c in ranked if c in precedents])
         return _Outcome(
             {
                 "chunk_ids": [str(c) for c in (*(a.chunk_id for a in attached), *top)],
@@ -719,6 +724,25 @@ def _named_articles(query: str, titles: Iterable[str]) -> set[tuple[str, str]]:
 def _is_named(chunk: RetrievedChunk, named: set[tuple[str, str]]) -> bool:
     """부칙의 같은 번호 조문은 `…:부칙9:제3조` 라 걸리지 않는다."""
     return any((chunk.title, u.canonical_id.split(":")[3]) in named for u in chunk.units)
+
+
+def _is_signature(chunk: RetrievedChunk) -> bool:
+    """이름·날짜를 적는 칸뿐이라 근거가 되지 못한다."""
+    return {u.canonical_id.split(":")[3] for u in chunk.units} == {SIGNATURE}
+
+
+def _pick_precedents(ranked: Iterable[RetrievedChunk]) -> list[uuid.UUID]:
+    """판결은 앞에서부터 `MAX_PRECEDENTS`건, 길이는 모두 `MAX_PRECEDENT_BYTES`까지"""
+    picked: list[uuid.UUID] = []
+    cases: set[uuid.UUID] = set()
+    left = MAX_PRECEDENT_BYTES
+    for chunk in ranked:
+        size = len(render_sources([chunk]).encode())
+        if size <= left and (chunk.document_id in cases or len(cases) < MAX_PRECEDENTS):
+            cases.add(chunk.document_id)
+            picked.append(chunk.chunk_id)
+            left -= size
+    return picked
 
 
 def _source_label(title: str, canonical_id: str) -> str:

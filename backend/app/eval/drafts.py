@@ -29,7 +29,7 @@ from app.agents.workflow import (
     FACTS_CALL,
     ISSUES_CALL,
     MAX_ATTACHED_BYTES,
-    MAX_PRECEDENTS,
+    MAX_PRECEDENT_BYTES,
     MAX_SOURCES,
     VERIFY_CALL,
     Billing,
@@ -422,7 +422,12 @@ class DraftEvalRunner(RunnerBase[DraftItem]):
             loaded = await self._retriever.load(conn, ids)
         longest = sorted(loaded, key=_source_size, reverse=True)
         chunks = [c for c in longest if not c.is_precedent][:MAX_SOURCES]
-        chunks += [c for c in longest if c.is_precedent][:MAX_PRECEDENTS]
+        # 판례는 개수가 아니라 길이로 묶으므로 허용량을 다 채운 한 덩이로 본다.
+        chunks += [
+            replace(c, content="x" * MAX_PRECEDENT_BYTES, units=[], cross_references=[])
+            for c in longest
+            if c.is_precedent
+        ][:1]
         per_draft = [(item.id, *self._bound(item, chunks, config)) for item in items]
         largest = max(per_draft, key=lambda d: d[2])
         return DraftEstimate(

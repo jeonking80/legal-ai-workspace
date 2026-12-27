@@ -21,9 +21,12 @@ from app.agents.content import DraftContent, PairVerdict, Verdict, apply_verdict
 from app.agents.prompts import verify_prompt
 from app.agents.workflow import (
     MANDATORY_RULE_QUERY,
+    MAX_PRECEDENT_BYTES,
     DraftWorkflowEngine,
     _is_named,
+    _is_signature,
     _named_articles,
+    _pick_precedents,
 )
 from app.aiconfig.config import active_config
 from app.core.config import REPO_ROOT
@@ -260,6 +263,39 @@ async def test_every_query_gets_its_best_source(api: Api, monkeypatch: pytest.Mo
     for _ in STEPS[:3]:
         await step(kim, draft_id)
     assert all(str(c) in script.prompts[STEPS[2]][0] for c in firsts)
+
+
+def test_one_case_does_not_push_out_its_own_other_holding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """같은 판결은 한 건으로 세고 넷째 판결은 받지 않는다. 길이를 넘는 것은 건너뛴다."""
+
+    def holding(case: uuid.UUID, size: int = 100) -> RetrievedChunk:
+        return RetrievedChunk(uuid.uuid4(), case, "대법원", "v", True, "x" * size, [], [], True)
+
+    a, b, c, d = (uuid.uuid4() for _ in range(4))
+    ranked = [holding(a), holding(b), holding(c), holding(d), holding(a)]
+    kept = [ranked[i].chunk_id for i in (0, 1, 2, 4)]
+    assert _pick_precedents(ranked) == kept
+    long = holding(b, MAX_PRECEDENT_BYTES)
+    assert _pick_precedents([ranked[0], long, *ranked[1:]]) == kept
+
+
+async def test_signature_block_takes_no_source_slot(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """서명란은 찾아져도 자료로 쓰지 않는다. 시험 자료에 없어 1위로 찾은 조문을 서명란으로 친다."""
+    query = STRUCTURED["queries"][0]
+    first, second = (await search(api, query))[:2]
+    label = first.units[0].canonical_id.split(":")[3]
+    assert not _is_signature(first) and not _is_signature(replace(first, units=[]))
+    monkeypatch.setattr("app.agents.workflow.SIGNATURE", label)
+    assert _is_signature(first) and not _is_signature(second)
+    script, kim = Script(api), await api.client("kim")
+    script.facts = lambda p: {**STRUCTURED, "queries": [query]}
+    draft_id = await make_draft(kim)
+    for _ in STEPS[:3]:
+        await step(kim, draft_id)
+    prompt = script.prompts[STEPS[2]][0]
+    assert str(first.chunk_id) not in prompt and str(second.chunk_id) in prompt
 
 
 async def test_article_named_in_a_query_is_recognized(api: Api) -> None:
