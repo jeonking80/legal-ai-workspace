@@ -36,8 +36,8 @@ export function DraftIntake({
   onError,
 }: {
   documents: DocumentSummary[];
-  /** 서버가 사실관계를 접수했다. 작업 시간은 이때부터 잰다. */
-  onSubmitted: () => void;
+  /** 서버가 사실관계를 접수했다. 작업 시간은 서버가 알려 준 시작 시각부터 잰다. */
+  onSubmitted: (startedAt: string) => void;
   onCreated: (id: string) => void;
   onCancel: () => void;
   onError: (error: unknown) => void;
@@ -85,7 +85,7 @@ export function DraftIntake({
         previous_id: previous,
       });
       setPrevious(created.draft_id);
-      onSubmitted();
+      onSubmitted(created.started_at);
       const map = new OffsetMap(created.facts);
       setMatched("");
       setPending({

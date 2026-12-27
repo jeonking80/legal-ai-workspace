@@ -1,9 +1,11 @@
-"""과업마다 걸린 시간. 시작과 완료는 서버가 남기고, 화면은 실제로 일한 시간만 더해 보낸다."""
+"""과업마다 걸린 시간. 시작과 완료는 서버가 남기고, 화면은 실제로 일한 시간만 더해 보낸다.
+
+시각은 모두 DB 시계로 적는다. 앱과 DB 의 시계가 달라도 앞뒤가 바뀌지 않는다.
+"""
 
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
 from typing import Literal
 
 from sqlalchemy import func, insert, select, update
@@ -42,7 +44,7 @@ class WorkTimes:
         async with self._engine.begin() as conn:
             await conn.execute(
                 insert(WorkTask).values(
-                    id=task_id, task_type="qa", user_id=user.id, started_at=datetime.now(UTC)
+                    id=task_id, task_type="qa", user_id=user.id, started_at=func.now()
                 )
             )
         return task_id
@@ -72,7 +74,7 @@ class WorkTimes:
             await conn.execute(
                 update(WorkTask)
                 .where(WorkTask.id == task_id)
-                .values(completed_at=datetime.now(UTC), quality_passed=answered)
+                .values(completed_at=func.now(), quality_passed=answered)
             )
 
     async def add_time(self, user: CurrentUser, task_id: uuid.UUID, seconds: int) -> None:
@@ -82,8 +84,8 @@ class WorkTimes:
                     select(
                         WorkTask.task_type,
                         WorkTask.user_id,
-                        WorkTask.started_at,
                         WorkTask.completed_at,
+                        func.extract("epoch", func.now() - WorkTask.started_at).label("elapsed"),
                     )
                     .where(WorkTask.id == task_id)
                     # 끝내는 중이면 기다렸다가 끝난 과업으로 본다.
@@ -100,7 +102,7 @@ class WorkTimes:
                 raise WorkTaskNotFoundError("없는 과업입니다")
             if task.completed_at:
                 raise WorkTaskStateError("이미 끝낸 과업입니다")
-            elapsed = int((datetime.now(UTC) - task.started_at).total_seconds())
+            elapsed = int(task.elapsed)
             log = pg_insert(WorkTimeLog).values(
                 task_id=task_id, user_id=user.id, active_seconds=seconds
             )

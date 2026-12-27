@@ -183,8 +183,10 @@ async def test_draft_task_runs_from_intake_to_approval(
     # 사실관계를 고쳐 다시 접수해도 처음 접수한 때부터 잰다. 남의 접수 번호는 쓰지 못한다.
     body = {"doc_type": "notice", "facts": FACTS, "previous_id": first["draft_id"]}
     again = (await kim.post("/api/drafts", json=body)).json()
+    assert again["started_at"] == first["started_at"]
     assert (await finish(kim, again)).status_code == 201
     other = (await lee.post("/api/drafts", json=body)).json()
+    assert other["started_at"] > first["started_at"]
     assert (await finish(lee, other)).status_code == 201
     draft = again["draft_id"]
     started = {str(r["id"]): r["started_at"] for r in await rows(owner, "SELECT * FROM work_tasks")}

@@ -239,6 +239,7 @@ async def create_draft(body: DraftBody, user: WorkerDep, svc: ServicesDep) -> di
     )
     return {
         "draft_id": session.id,
+        "started_at": session.context.started_at,
         "facts": session.original_text,
         "spans": _spans(session.text_spans),
     }

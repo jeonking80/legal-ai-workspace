@@ -15,6 +15,7 @@ const TABS = [
   ["summary", "시간 비교"],
   ["baselines", "손으로 한 시간"],
 ] as const;
+const MAX_MINUTES = 7 * 24 * 60; // 서버의 상한
 const FIELD = "mt-1 block rounded-md border border-line bg-paper px-3 py-2 text-sm font-normal";
 
 export function Roi() {
@@ -150,7 +151,7 @@ function Baselines({ onError }: { onError: (e: unknown) => void }) {
   const [busy, setBusy] = useState("");
   const noted = useNotedSave(onError);
   const seconds = Math.round(Number(minutes) * 60);
-  const valid = positive(minutes) && seconds >= 1;
+  const valid = positive(minutes) && seconds >= 1 && Number(minutes) <= MAX_MINUTES;
 
   async function leaveOut(row: Baseline) {
     setBusy(row.id);
@@ -202,7 +203,7 @@ function Baselines({ onError }: { onError: (e: unknown) => void }) {
             <input inputMode="decimal" className={FIELD} value={minutes} onChange={(e) => setMinutes(e.target.value)} />
           </label>
         </div>
-        {minutes.trim() && !valid && <p className="text-sm text-warn">0보다 큰 숫자를 적어 주세요.</p>}
+        {minutes.trim() && !valid && <p className="text-sm text-warn">0보다 크고 {MAX_MINUTES.toLocaleString()} 이하인 숫자를 적어 주세요.</p>}
         {noted.field("어떤 과업이었나요")}
         <Button type="submit" disabled={noted.busy || !valid || !noted.note.trim()}>
           등록하기

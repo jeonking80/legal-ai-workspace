@@ -53,18 +53,17 @@ export function QaPanel({
   const [task, setTask] = useState<string | null>(null);
   const [answered, setAnswered] = useState(false);
   const [finished, setFinished] = useState(false);
+  // 화면이 다시 그려지기 전에 불러도 과업을 하나만 만든다. 끝낼 때 비운다.
   const starting = useRef<Promise<void> | null>(null);
-  const flush = useWorkTimer(task, task !== null, active);
+  const flush = useWorkTimer(task, task, active);
 
   function startTask(): Promise<void> {
     setFinished(false);
-    if (task) return Promise.resolve();
     starting.current ??= api
       .startWork()
       .then(({ task_id }) => setTask(task_id))
-      .catch(() => undefined) // 시간을 못 재도 질문은 할 수 있다
-      .finally(() => {
-        starting.current = null;
+      .catch(() => {
+        starting.current = null; // 시간을 못 재도 질문은 할 수 있다
       });
     return starting.current;
   }
@@ -73,6 +72,7 @@ export function QaPanel({
     void guarded(async () => {
       await flush();
       await api.finishWork(id, found);
+      starting.current = null;
       setTask(null);
       setAnswered(false);
       setFinished(true);

@@ -61,3 +61,47 @@ test("과업이 정해질 때까지 모아 두고, 끊기면 다시 보낸다", 
   await timer.flush(); // 서버가 끝난 과업이라고 하면 더 보내지 않는다
   assert.equal(sent.length, 3);
 });
+
+test("보내는 중에 또 보내면 앞의 것이 끝날 때까지 기다린다", async () => {
+  let now = 0;
+  const log: string[] = [];
+  let release = () => {};
+  const timer = new WorkTimer(
+    (_, seconds) =>
+      new Promise((resolve) => {
+        log.push(`보냄 ${seconds}`);
+        release = () => {
+          log.push(`끝 ${seconds}`);
+          resolve("ok");
+        };
+      }),
+    () => now,
+  );
+  timer.task = "t";
+  timer.resume();
+  now = 60_000;
+  timer.touch();
+  void timer.flush();
+  await new Promise(setImmediate);
+  now = 63_000;
+  timer.touch();
+  const approve = timer.flush().then(() => log.push("승인"));
+  await new Promise(setImmediate);
+  assert.deepEqual(log, ["보냄 60"]);
+  release();
+  await new Promise(setImmediate);
+  release();
+  await approve;
+  assert.deepEqual(log, ["보냄 60", "끝 60", "보냄 3", "끝 3", "승인"]);
+});
+
+test("서버가 이번 값만 거절하면 다음부터는 계속 보낸다", async () => {
+  const { clock, sent, timer } = setup(["dropped"]);
+  timer.resume();
+  for (const now of [5_000, 7_000]) {
+    clock.now = now;
+    timer.touch();
+    await timer.flush();
+  }
+  assert.deepEqual(sent, [["t", 5], ["t", 2]]);
+});

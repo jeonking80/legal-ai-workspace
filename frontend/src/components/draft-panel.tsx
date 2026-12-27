@@ -30,21 +30,18 @@ export function DraftPanel({
   onError: (error: unknown) => void;
 }) {
   const [view, setView] = useState<View>({ name: "list" });
-  const [submitted, setSubmitted] = useState(false); // 사실관계를 접수했다
-  const working = view.name === "draft" || (view.name === "new" && submitted);
-  const flush = useWorkTimer(view.name === "draft" ? view.id : null, working && user.role !== "admin", active);
+  // 시간을 재는 단위. 새 초안은 서버가 정한 시작 시각이고, 접수가 만료돼 시작 시각이 바뀌면 다시 잰다.
+  const [run, setRun] = useState<string | null>(null);
+  const flush = useWorkTimer(user.role === "admin" ? null : run, view.name === "draft" ? view.id : null, active);
   if (view.name === "new") {
     return (
       <DraftIntake
         documents={documents}
-        onSubmitted={() => setSubmitted(true)}
-        onCreated={(id) => {
-          setView({ name: "draft", id, autoStart: true });
-          setSubmitted(false);
-        }}
+        onSubmitted={setRun}
+        onCreated={(id) => setView({ name: "draft", id, autoStart: true })}
         onCancel={() => {
           setView({ name: "list" });
-          setSubmitted(false);
+          setRun(null);
         }}
         onError={onError}
       />
@@ -63,7 +60,10 @@ export function DraftPanel({
         onSpent={onSpent}
         onError={onError}
         onApproving={flush}
-        onBack={() => setView({ name: "list" })}
+        onBack={() => {
+          setView({ name: "list" });
+          setRun(null);
+        }}
       />
     );
   }
@@ -72,7 +72,10 @@ export function DraftPanel({
       user={user}
       active={active}
       onNew={() => setView({ name: "new" })}
-      onOpen={(id) => setView({ name: "draft", id, autoStart: false })}
+      onOpen={(id) => {
+        setView({ name: "draft", id, autoStart: false });
+        setRun(id);
+      }}
       onError={onError}
     />
   );

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import and_, insert, or_, select, update
+from sqlalchemy import and_, func, insert, or_, select, update
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -99,12 +99,12 @@ class DraftService:
 
         previous_id: 사실관계를 고쳐 다시 접수하면 처음 접수한 때부터 시간을 잰다.
         """
-        started_at = datetime.now(UTC)
+        async with self._engine.connect() as conn:
+            started_at = (await conn.execute(select(func.now()))).scalar_one()
+            private = await check_selectable(conn, user, document_ids)
         if previous_id:
             with contextlib.suppress(ReviewSessionNotFoundError):
                 started_at = self._store.get(previous_id, user.id, _PURPOSE).context.started_at
-        async with self._engine.connect() as conn:
-            private = await check_selectable(conn, user, document_ids)
         spans = await detect(facts)
         return self._store.create(
             user.id,
@@ -281,12 +281,11 @@ class DraftService:
             stored = content_sha256(row.final_draft_json) if row.final_draft_json else None
             if not expected_sha256 == row.verified_content_sha256 == stored:
                 raise VersionConflictError("검증한 뒤 내용이 바뀌었습니다. 다시 확인해 주세요")
-            now = datetime.now(UTC)
-            await update_draft(conn, draft_id, status=DraftStatus.APPROVED, approved_at=now)
+            await update_draft(conn, draft_id, status=DraftStatus.APPROVED, approved_at=func.now())
             await conn.execute(
                 update(WorkTask)
                 .where(WorkTask.id == draft_id)
-                .values(completed_at=now, quality_passed=True)
+                .values(completed_at=func.now(), quality_passed=True)
             )
             # 근거가 남김없이 확인되지 않은 채 승인했다면 그 사실을 남긴다.
             content = DraftContent.model_validate(row.final_draft_json)

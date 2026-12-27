@@ -445,7 +445,7 @@ export const api = {
   drafts: () => call<DraftSummary[]>("/drafts"),
   draft: (id: string) => call<DraftDetail>(`/drafts/${id}`),
   createDraft: (body: { doc_type: DraftType; facts: string; document_ids: string[]; previous_id?: string }) =>
-    post<{ draft_id: string; facts: string; spans: PiiSpan[] }>("/drafts", body),
+    post<{ draft_id: string; started_at: string; facts: string; spans: PiiSpan[] }>("/drafts", body),
   previewDraft: (id: string, spans: PiiSpan[]) => post<BindingPreview>(`/drafts/${id}/preview`, { spans }),
   confirmDraft: (id: string, body: { spans: PiiSpan[]; facts_sha256: string; aliases: Aliases }) =>
     post<{ draft_id: string }>(`/drafts/${id}/confirm-pii-and-binding`, body),
