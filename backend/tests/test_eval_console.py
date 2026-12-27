@@ -118,9 +118,7 @@ async def seed(
     "sql",
     [
         "SELECT password_hash FROM users",
-        "SELECT detail_json FROM audit_logs",
         "DELETE FROM audit_logs",
-        "UPDATE users SET role='admin'",
         "UPDATE eval_run_items SET item_id='x'",
         "DELETE FROM eval_run_items",
         "UPDATE eval_runs SET config_id=NULL",
@@ -132,11 +130,10 @@ async def seed(
         "UPDATE eval_datasets SET items_json='{}'",
         "UPDATE eval_dataset_reviews SET correct=true",
         "DELETE FROM eval_dataset_reviews",
-        "UPDATE budget_policies SET max_tokens=1",
         "DELETE FROM token_usage_ledger",
     ],
 )
-async def test_console_account_can_only_judge(console: AsyncEngine, sql: str) -> None:
+async def test_console_account_cannot_rewrite_records(console: AsyncEngine, sql: str) -> None:
     async with console.connect() as conn:
         with pytest.raises(DBAPIError, match="permission denied"):
             await conn.execute(text(sql))

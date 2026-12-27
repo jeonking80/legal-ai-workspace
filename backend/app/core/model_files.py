@@ -61,12 +61,12 @@ class PinnedModel(BaseModel):
 
 if __name__ == "__main__":
     from app.core.config import Settings
-    from app.pii.engine import PiiRules
+    from app.pii.engine import NerConfig
     from app.retrieval.config import RetrievalConfig
 
     settings = Settings()
     for pinned in (
-        PiiRules.load(settings.config_dir / "pii_rules.yaml").ner,
+        NerConfig.load(settings.config_dir / "pii_model.yaml"),
         RetrievalConfig.load(settings.config_dir).embedding,
     ):
         print(f"모델 준비 완료: {pinned.fetch(settings.models_dir)}")

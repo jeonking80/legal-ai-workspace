@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from decimal import Decimal
 from typing import Annotated, Any, Literal
@@ -11,33 +10,12 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.aiconfig.config import Rules
-from app.api.deps import ReviewerDep, Services, ServicesDep, UserDep
+from app.api.deps import ReviewerDep, ServicesDep, UserDep
+from app.api.notes import NoteBody, checked, checked_note
 from app.eval.configs import SearchEdit
-from app.ingestion.documents import reject_unmasked
-from app.ingestion.parsers import normalize
-from app.qa.service import prepare_text
 
 router = APIRouter(prefix="/api/evals")
 Repeat = Annotated[int, Query(ge=1)]
-
-
-class _NoteBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    note: str = Field(default="", max_length=1_000)
-    # 이름처럼 보이지만 개인정보가 아니라고 사람이 확인함. 번호 형식은 확인해도 막는다.
-    pii_confirmed: bool = False
-
-
-async def _checked(svc: Services, text: str, confirmed: bool, label: str = "메모") -> str:
-    if not text.strip():
-        return ""
-    reject_unmasked(normalize(text))  # 번호 형식은 확인을 묻지 않고 바로 돌려보낸다
-    pii = await asyncio.to_thread(svc.pii)
-    return await prepare_text(pii, text, [] if confirmed else None, label)
-
-
-async def _checked_note(svc: Services, body: _NoteBody) -> str:
-    return await _checked(svc, body.note, body.pii_confirmed)
 
 
 @router.get("/runs")
@@ -64,7 +42,7 @@ async def run_item(
     return await svc.evals.item(run_id, item_id, repeat)
 
 
-class JudgeBody(_NoteBody):
+class JudgeBody(NoteBody):
     repeat: int = Field(default=1, ge=1)
     verdict: Literal["pass", "fail"] | None = None
     scores: dict[str, int] | None = None
@@ -83,7 +61,7 @@ async def judge(
         verdict=body.verdict,
         scores=body.scores,
         tags=body.tags,
-        reason=await _checked_note(svc, body),
+        reason=await checked_note(svc, body),
     )
 
 
@@ -97,7 +75,7 @@ async def dataset(name: str, _: UserDep, svc: ServicesDep) -> dict[str, Any]:
     return await svc.evals.dataset(name)
 
 
-class ReviewBody(_NoteBody):
+class ReviewBody(NoteBody):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     correct: bool
 
@@ -106,7 +84,7 @@ class ReviewBody(_NoteBody):
 async def review_item(
     name: str, item_id: str, body: ReviewBody, user: ReviewerDep, svc: ServicesDep
 ) -> None:
-    note = await _checked_note(svc, body)
+    note = await checked_note(svc, body)
     await svc.evals.review_item(user, name, item_id, body.sha256, body.correct, note)
 
 
@@ -166,7 +144,7 @@ async def configs(_: UserDep, svc: ServicesDep) -> dict[str, Any]:
     return {**await svc.configs.overview(), "can_run": svc.launcher.live}
 
 
-class ConfigBody(_NoteBody):
+class ConfigBody(NoteBody):
     base_id: uuid.UUID
     prompts: Rules
     search: SearchEdit
@@ -178,9 +156,9 @@ async def save_config(
     body: ConfigBody, user: ReviewerDep, svc: ServicesDep
 ) -> dict[str, uuid.UUID]:
     async def check(text: str) -> str:
-        return await _checked(svc, text, body.pii_confirmed, "규칙")
+        return await checked(svc, text, body.pii_confirmed, "규칙")
 
-    note = await _checked_note(svc, body)
+    note = await checked_note(svc, body)
     config_id = await svc.configs.save(user, body.base_id, body.prompts, body.search, note, check)
     return {"id": config_id}
 

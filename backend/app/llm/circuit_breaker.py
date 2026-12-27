@@ -20,6 +20,7 @@ from sqlalchemy import ColumnElement, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.audit import write_audit
+from app.core.auth import CurrentUser
 from app.db.models import BudgetPolicy, TokenReservation, TokenUsageLedger
 from app.llm.catalog import ModelSpec, upper_bound_input_tokens
 from app.llm.errors import (
@@ -243,7 +244,7 @@ class BudgetCircuitBreaker:
                 out.append(item)
             return out
 
-    # ── 운영자 작업(app_owner 권한) ──────────────────────────────────────────
+    # ── 운영자 작업: 명령줄(app_owner)과 관리 화면(app_console) ────────────────
 
     async def unlock(
         self,
@@ -253,6 +254,7 @@ class BudgetCircuitBreaker:
         new_limit_tokens: int | None = None,
         new_limit_cost_usd: Decimal | None = None,
         one_time_override_tokens: int | None = None,
+        actor: CurrentUser | None = None,
     ) -> None:
         """Hard Stop 해제. 해제 직후 다시 잠길 설정이면 거부한다."""
         if scope not in (*PERIOD_SCOPES, "demo_temp"):
@@ -292,14 +294,15 @@ class BudgetCircuitBreaker:
                     override_granted_at=self._clock() if policy.override else None,
                     hard_stop_locked=False,
                     locked_reason=None,
-                    updated_by="local_operator",
+                    updated_by=str(actor.id) if actor else "local_operator",
                     updated_at=self._clock(),
                 )
             )
             await write_audit(
                 conn,
                 "TOKEN_HARD_STOP_RELEASED",
-                actor_role="local_operator",
+                actor_role=actor.role if actor else "local_operator",
+                actor_id=actor.id if actor else None,
                 target_type="budget_policy",
                 target_id=scope,
                 detail={
@@ -323,6 +326,7 @@ class BudgetCircuitBreaker:
         clear_cost: bool = False,
         calibrated: bool | None = None,
         new_window: bool = False,
+        actor: CurrentUser | None = None,
     ) -> None:
         """시연 임시 상한 설정 또는 실측 후 상한 확정.
 
@@ -347,7 +351,8 @@ class BudgetCircuitBreaker:
                 raise ValueError("토큰 또는 비용 상한 중 하나는 필요합니다")
             is_calibrated = before.calibrated if calibrated is None else calibrated
             status = "calibrated" if is_calibrated else "pending"
-            window = self._clock() if new_window else before.window_started_at
+            # 관리 화면의 계정은 시연 구간을 바꿀 권한이 없어 필요할 때만 쓴다.
+            window = {"window_started_at": self._clock()} if new_window else {}
             await conn.execute(
                 update(BudgetPolicy)
                 .where(BudgetPolicy.scope == scope)
@@ -357,15 +362,16 @@ class BudgetCircuitBreaker:
                     calibration_status=status,
                     one_time_override_tokens=0,
                     override_granted_at=None,
-                    window_started_at=window,
-                    updated_by="local_operator",
+                    **window,
+                    updated_by=str(actor.id) if actor else "local_operator",
                     updated_at=self._clock(),
                 )
             )
             await write_audit(
                 conn,
                 "CONFIG_UPDATED",
-                actor_role="local_operator",
+                actor_role=actor.role if actor else "local_operator",
+                actor_id=actor.id if actor else None,
                 target_type="budget_policy",
                 target_id=scope,
                 detail={

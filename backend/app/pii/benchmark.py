@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass, field
@@ -72,15 +73,30 @@ def run(engine: PiiEngine, path: Path) -> Score:
     return score
 
 
-if __name__ == "__main__":
-    from app.core.config import REPO_ROOT, Settings
+async def _main() -> None:
+    """운영 중인 규칙의 점수. DB 가 필요하다."""
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.core.config import Settings
+    from app.pii.engine import load_ner
+    from app.pii.rules import BENCHMARK, HOLDOUT, PiiEngines
 
     settings = Settings()
-    engine = PiiEngine.from_config(settings.config_dir / "pii_rules.yaml", settings.models_dir)
-    for name in ("pii_benchmark.json", "pii_holdout.json"):
-        result = run(engine, REPO_ROOT / "evals" / name)
+    db = create_async_engine(settings.database_url)
+    try:
+        engine = await PiiEngines(
+            db, lambda: load_ner(settings.config_dir / "pii_model.yaml", settings.models_dir)
+        )()
+    finally:
+        await db.dispose()
+    for name in (BENCHMARK, HOLDOUT):
+        result = run(engine, settings.evals_dir / name)
         print(
             f"{name}: 재현율 {result.recall:.3f} (유형 일치 {result.kind_recall:.3f}), "
             f"정밀도 {result.precision:.3f}, 정답 {sum(result.expected.values())}건"
         )
         print("  누락:", result.missed, "\n  오탐:", result.false_positives)
+
+
+if __name__ == "__main__":
+    asyncio.run(_main())

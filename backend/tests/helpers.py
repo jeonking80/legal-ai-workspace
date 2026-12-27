@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.aiconfig.config import AiConfig, active_config
 from app.core.config import REPO_ROOT, Settings
-from app.db.models import BudgetPolicy, PromptSearchConfig, User
+from app.db.models import BudgetPolicy, PiiRuleVersion, PromptSearchConfig, User
 from app.eval.base import RunnerBase
 from app.eval.lock import EvalLock
 from app.llm.cache import ResponseCache
@@ -156,10 +156,13 @@ async def forever() -> None:
 FIRST = json.loads(
     (REPO_ROOT / "backend/alembic/versions/0009_first_config.json").read_text("utf-8")
 )
+FIRST_PII = json.loads(
+    (REPO_ROOT / "backend/alembic/versions/0010_first_pii_rules.json").read_text("utf-8")
+)
 
 
 async def seed_first_config(owner: AsyncEngine) -> None:
-    """마이그레이션이 넣는 첫 설정 버전과 평가용 계정. 시험마다 표를 비우므로 다시 넣는다."""
+    """마이그레이션이 넣는 첫 버전들과 평가용 계정. 시험마다 표를 비우므로 다시 넣는다."""
     async with owner.begin() as conn:
         await conn.execute(
             insert(PromptSearchConfig).values(
@@ -169,6 +172,11 @@ async def seed_first_config(owner: AsyncEngine) -> None:
                 search_params_json=FIRST["search"],
                 is_active=True,
                 activated_at=func.now(),
+            )
+        )
+        await conn.execute(
+            insert(PiiRuleVersion).values(
+                version_tag="v1", note="처음 값", is_active=True, **FIRST_PII
             )
         )
         await conn.execute(

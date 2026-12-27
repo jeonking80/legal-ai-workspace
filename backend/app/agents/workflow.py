@@ -373,12 +373,12 @@ class DraftWorkflowEngine:
             if not run.retriever.is_confident(found):
                 continue
             confident = confident or query != MANDATORY_RULE_QUERY
-            precedents |= {c.chunk_id: c for c in found.chunks if c.is_precedent}
+            # 서명란은 순위에서도 뺀다. 남겨 두면 뒤의 자료가 한 칸씩 밀린다.
+            chunks = [c for c in found.chunks if not _is_signature(c)]
+            precedents |= {c.chunk_id: c for c in chunks if c.is_precedent}
             # 조문을 적어 찾았는데 그 조문을 인용한 다른 조문이 1위가 되기도 한다.
-            named = _named_articles(query, {c.title for c in found.chunks})
-            for rank, chunk in enumerate(found.chunks, 1):
-                if _is_signature(chunk):
-                    continue
+            named = _named_articles(query, {c.title for c in chunks})
+            for rank, chunk in enumerate(chunks, 1):
                 mandatory = query == MANDATORY_RULE_QUERY and rank <= MANDATORY_RULES
                 if mandatory or _is_named(chunk, named):
                     best[chunk.chunk_id] = 1

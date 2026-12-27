@@ -1,19 +1,24 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
 from app.pii import benchmark
 from app.pii.engine import (
+    InvalidPiiRuleError,
     InvalidPiiSpanError,
+    NerConfig,
     PiiEngine,
     PiiEngineUnavailableError,
     PiiKind,
     PiiRules,
     PiiSpan,
+    load_ner,
     mask,
 )
 from app.pii.patterns import scan_kinds
@@ -24,9 +29,12 @@ from app.pii.review_store import (
     ReviewSessionNotFoundError,
     ReviewStoreFullError,
 )
+from app.pii.rules import PiiRuleConsole, PiiRulesRejectedError
+from tests.helpers import FIRST_PII
 
 ROOT = Path(__file__).parents[2]
-RULES = ROOT / "config/pii_rules.yaml"
+MODEL = ROOT / "config/pii_model.yaml"
+RULES = PiiRules.build(**FIRST_PII)
 
 
 class FakeNer:
@@ -42,7 +50,7 @@ class FakeNer:
 
 
 def engine(*names: str) -> PiiEngine:
-    return PiiEngine(FakeNer(*names), PiiRules.load(RULES))
+    return PiiEngine(FakeNer(*names), RULES)
 
 
 def masked(text: str, *names: str) -> str:
@@ -51,21 +59,21 @@ def masked(text: str, *names: str) -> str:
 
 def test_fail_closed_without_or_with_tampered_model(tmp_path: Path) -> None:
     with pytest.raises(PiiEngineUnavailableError):
-        PiiEngine.from_config(RULES, tmp_path)
-    ner = PiiRules.load(RULES).ner
+        load_ner(MODEL, tmp_path)
+    ner = NerConfig.load(MODEL)
     for name in ner.files:
         target = ner.directory(tmp_path) / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"tampered")
     with pytest.raises(PiiEngineUnavailableError):
-        PiiEngine.from_config(RULES, tmp_path)
+        load_ner(MODEL, tmp_path)
 
     class Broken:
         def find(self, text: str) -> list[PiiSpan]:
             raise RuntimeError("홍길동")
 
     with pytest.raises(PiiEngineUnavailableError) as e:
-        PiiEngine(Broken(), PiiRules.load(RULES)).detect("글")
+        PiiEngine(Broken(), RULES).detect("글")
     assert "홍길동" not in str(e.value)
 
 
@@ -160,9 +168,9 @@ MODELS = ROOT / "models"
 
 @pytest.fixture(scope="module")
 def real_engine() -> PiiEngine:
-    if not PiiRules.load(RULES).ner.directory(MODELS).exists():
+    if not NerConfig.load(MODEL).directory(MODELS).exists():
         pytest.skip("NER 모델 없음: `uv run python -m app.core.model_files` 를 먼저 실행하세요")
-    return PiiEngine.from_config(RULES, MODELS)
+    return PiiEngine(load_ner(MODEL, MODELS), RULES)
 
 
 def test_benchmark_meets_prd_targets(real_engine: PiiEngine) -> None:
@@ -274,3 +282,36 @@ async def test_failed_delete_is_retried(monkeypatch: pytest.MonkeyPatch) -> None
 def test_single_syllable_model_hit_is_ignored() -> None:
     assert engine("차").detect("차임 2기를 연체한 경우") == []
     assert masked("임차인 김민의 보증금", "민") == "임차인 [인물A]의 보증금"
+
+
+@pytest.mark.parametrize("pattern", [r"(a)\1", r"(?=가)", "(", "a{2000}"])
+def test_rules_accept_only_linear_time_syntax(pattern: str) -> None:
+    with pytest.raises(InvalidPiiRuleError, match="쓸 수 없는 식"):
+        PiiRules.build([pattern], [])
+
+
+def test_slow_rule_gives_up_and_masks_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    """찾을 때마다 글 끝까지 읽는 식도 정한 시간 안에 끝나고, 못 찾은 예외는 가린 채로 둔다."""
+    monkeypatch.setattr("app.pii.engine.ALLOW_SECONDS", 0.05)
+    rules = PiiRules.build([r"가([^x]*x)?"], [])
+    text = "가" * 60_000
+    started = time.monotonic()
+    found = rules.allowed(text)
+    assert time.monotonic() - started < 2 and 0 < len(found) < len(text)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda p, w: (p, [*w, "서민"]), None),
+        (lambda p, w: ([*p, r"[가-힣]{2,4}"], w), "기준에 못 미칩니다"),
+    ],
+)
+def test_gate_with_the_real_model(real_engine: PiiEngine, change: Any, message: Any) -> None:
+    console = PiiRuleConsole(cast(Any, None), lambda: real_engine._ner, ROOT / "evals")
+    rules = PiiRules.build(*change(FIRST_PII["allow_patterns"], FIRST_PII["not_person"]))
+    if message is None:
+        assert console._check(RULES, rules)["recall"] >= 0.98
+    else:
+        with pytest.raises(PiiRulesRejectedError, match=message):
+            console._check(RULES, rules)

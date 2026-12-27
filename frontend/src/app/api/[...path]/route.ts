@@ -67,4 +67,4 @@ async function forward(request: Request): Promise<Response> {
   return new Response(upstream.status === 204 ? null : upstream.body, { status: upstream.status, headers: out });
 }
 
-export { forward as GET, forward as POST };
+export { forward as GET, forward as POST, forward as PUT };

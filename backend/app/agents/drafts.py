@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -21,7 +20,7 @@ from app.agents.entity_binding import FACTS, FACTS_LABEL, BindingSource, bind, c
 from app.agents.states import DraftStatus, InvalidDraftStateError, check_move
 from app.aiconfig.config import active_config
 from app.core.audit import write_audit
-from app.core.auth import CurrentUser, ForbiddenError
+from app.core.auth import CurrentUser, ForbiddenError, lock_role
 from app.core.errors import AppError
 from app.db.models import Document, DraftRun, DraftStep, User
 from app.ingestion.documents import check_selectable, reject_unmasked, token_hints
@@ -91,12 +90,12 @@ class DraftService:
         doc_type: DraftType,
         facts: str,
         document_ids: Sequence[uuid.UUID],
-        detect: Callable[[str], list[PiiSpan]],
+        detect: Callable[[str], Awaitable[list[PiiSpan]]],
     ) -> ReviewSession:
         """원문은 메모리에만 둔다. 검수를 확정해야 같은 id 의 초안이 DB 에 생긴다."""
         async with self._engine.connect() as conn:
             private = await check_selectable(conn, user, document_ids)
-        spans = await asyncio.to_thread(detect, facts)
+        spans = await detect(facts)
         return self._store.create(
             user.id,
             text=facts,
@@ -245,6 +244,7 @@ class DraftService:
                 raise SelfApprovalError("작성자는 자기 초안의 검토자가 될 수 없습니다")
             if row.status == DraftStatus.APPROVED:
                 raise InvalidDraftStateError("승인이 끝난 초안입니다")
+            await lock_role(conn, reviewer_id, shared=True)
             valid = await conn.scalar(
                 select(User.id).where(
                     User.id == reviewer_id, User.role == "reviewer", User.is_active

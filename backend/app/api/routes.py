@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from functools import partial
 from typing import Annotated, Any, Self
 
 from fastapi import APIRouter, Request, Response
@@ -11,7 +12,7 @@ from starlette.datastructures import UploadFile
 from app.agents.content import EditedDraft
 from app.agents.drafts import PSEUDONYM_NOTICE, DraftType
 from app.agents.states import DraftStatus
-from app.api.deps import SESSION_COOKIE, ReviewerDep, ServicesDep, UserDep, WorkerDep
+from app.api.deps import SESSION_COOKIE, ReviewerDep, Services, ServicesDep, UserDep, WorkerDep
 from app.core import auth
 from app.core.errors import AppError
 from app.ingestion.documents import UploadType
@@ -44,6 +45,10 @@ class SpanModel(_Body):
 
 def _spans(spans: list[PiiSpan]) -> list[dict[str, Any]]:
     return [{"start": s.start, "end": s.end, "kind": s.kind} for s in spans]
+
+
+async def _detect(svc: Services, text: str) -> list[PiiSpan]:
+    return await asyncio.to_thread((await svc.pii()).detect, text)
 
 
 # ── 인증 ─────────────────────────────────────────────────────────────────────
@@ -108,7 +113,7 @@ async def _read_upload(request: Request) -> tuple[str, bytes]:
 
 @router.post("/documents/upload")
 async def upload(request: Request, user: WorkerDep, svc: ServicesDep) -> dict[str, Any]:
-    pii = await asyncio.to_thread(svc.pii)
+    pii = await svc.pii()
     filename, data = await _read_upload(request)
     pending = await svc.documents.upload(user, pii, filename, data)
     session = pending.session
@@ -173,16 +178,14 @@ class AskBody(QuestionBody):
 
 @router.post("/qa/check-pii")
 async def check_pii(body: QuestionBody, _: WorkerDep, svc: ServicesDep) -> dict[str, Any]:
-    def detect() -> list[PiiSpan]:
-        return svc.pii().detect(body.question)
-
+    spans = await _detect(svc, body.question)
     # 구간 위치는 함께 돌려주는 question(정규화된 글) 기준이다.
-    return {"question": body.question, "spans": _spans(await asyncio.to_thread(detect))}
+    return {"question": body.question, "spans": _spans(spans)}
 
 
 @router.post("/qa/ask")
 async def ask(body: AskBody, user: WorkerDep, svc: ServicesDep) -> QaResult:
-    pii = await asyncio.to_thread(svc.pii)
+    pii = await svc.pii()
     confirmed = None if body.pii_spans is None else [s.to_span() for s in body.pii_spans]
     question = await prepare_text(pii, body.question, confirmed)
     return await svc.qa.ask(user, question, body.document_ids, body.session_id)
@@ -202,12 +205,9 @@ class PiiCheckBody(_Body):
 @router.post("/pii/check")
 async def check_text_pii(body: PiiCheckBody, _: WorkerDep, svc: ServicesDep) -> dict[str, Any]:
     """반려 의견·초안 수정처럼 질문보다 긴 글의 확인 창에 쓴다. 저장하지 않는다."""
-
-    def detect() -> list[PiiSpan]:
-        return svc.pii().detect(body.text)
-
+    spans = await _detect(svc, body.text)
     # 구간 위치는 함께 돌려주는 text(정규화된 글) 기준이다.
-    return {"text": body.text, "spans": _spans(await asyncio.to_thread(detect))}
+    return {"text": body.text, "spans": _spans(spans)}
 
 
 # ── 서면 초안 ────────────────────────────────────────────────────────────────
@@ -229,7 +229,7 @@ class DraftBody(_Body):
 @router.post("/drafts")
 async def create_draft(body: DraftBody, user: WorkerDep, svc: ServicesDep) -> dict[str, Any]:
     session = await svc.drafts.create(
-        user, body.doc_type, body.facts, body.document_ids, lambda text: svc.pii().detect(text)
+        user, body.doc_type, body.facts, body.document_ids, partial(_detect, svc)
     )
     return {
         "draft_id": session.id,
@@ -343,7 +343,7 @@ async def edit_draft(
     edited = EditedDraft.model_validate(
         body.model_dump(exclude={"expected_content_sha256", "pii_confirmed"})
     )
-    pii = await asyncio.to_thread(svc.pii)
+    pii = await svc.pii()
     await prepare_text(pii, "\n".join(edited.texts()), [] if body.pii_confirmed else None, "초안")
     await svc.workflow.edit(user, draft_id, edited, body.expected_content_sha256)
 
@@ -360,7 +360,7 @@ async def revise_draft(
     await svc.workflow.check_editable(user, draft_id, DraftStatus.DRAFT_GENERATION)
     instruction = None
     if body.instruction:
-        pii = await asyncio.to_thread(svc.pii)
+        pii = await svc.pii()
         confirmed = None if body.pii_spans is None else [s.to_span() for s in body.pii_spans]
         instruction = await prepare_text(pii, body.instruction, confirmed, "지시")
     await svc.workflow.revise(user, draft_id, instruction)
@@ -380,7 +380,7 @@ async def reject_draft(
     draft_id: uuid.UUID, body: RejectBody, user: ReviewerDep, svc: ServicesDep
 ) -> None:
     await svc.drafts.check_rejectable(user, draft_id)
-    pii = await asyncio.to_thread(svc.pii)
+    pii = await svc.pii()
     confirmed = None if body.pii_spans is None else [s.to_span() for s in body.pii_spans]
     feedback = await prepare_text(pii, body.feedback, confirmed, "의견")
     await svc.drafts.reject(user, draft_id, feedback)

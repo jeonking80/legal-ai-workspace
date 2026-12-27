@@ -167,6 +167,11 @@ export function Workspace() {
           <Link href="/evals" className="rounded-md px-2 py-2 text-sm font-semibold text-act hover:bg-act-soft">
             평가
           </Link>
+          {!canWork && (
+            <Link href="/admin" className="rounded-md px-2 py-2 text-sm font-semibold text-act hover:bg-act-soft">
+              관리
+            </Link>
+          )}
           <p className="flex items-center gap-2 text-sm">
             <span className="font-semibold">{user.name}</span>
             <span className="rounded bg-ink px-1.5 py-0.5 text-[13px] font-semibold text-white">{ROLES[user.role]}</span>

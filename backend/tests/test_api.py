@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.admin.console import AdminConsole
 from app.agents.drafts import DraftService
 from app.agents.workflow import DraftWorkflowEngine
 from app.api.deps import SESSION_COOKIE, Services
@@ -34,6 +35,7 @@ from app.llm.types import LLMRequest, ProviderResponse
 from app.main import create_app
 from app.pii.engine import PiiEngineUnavailableError
 from app.pii.review_store import EphemeralReviewStore
+from app.pii.rules import PiiEngines, PiiRuleConsole
 from app.qa.service import QaService
 from app.retrieval.config import RetrievalConfig
 from app.retrieval.corpus import ingest_corpus
@@ -42,7 +44,7 @@ from app.retrieval.indexer import Indexer
 from app.retrieval.keywords import KeywordTokenizer
 from app.retrieval.search import HybridRetriever
 from tests.helpers import CLAUDE, breaker, events, gateway, rows, set_policies, set_search
-from tests.test_pii import engine as pii_engine
+from tests.test_pii import FakeNer
 
 PASSWORD = "correct-horse-battery"
 TOKENIZER = KeywordTokenizer()
@@ -209,6 +211,7 @@ async def api(
         ),
     }
     app = create_app()
+    pii = PiiEngines(runtime, lambda: FakeNer("홍길동", "김철수"))
     svc = Services(
         settings=Settings(),
         engine=runtime,
@@ -226,7 +229,10 @@ async def api(
             REPO_ROOT / "evals",
             live=True,
         ),
-        pii=lambda: pii_engine("홍길동", "김철수"),
+        pii=pii,
+        admin=AdminConsole(console, Settings().tz),
+        admin_breaker=breaker(console),
+        pii_rules=PiiRuleConsole(console, pii.model, REPO_ROOT / "evals"),
     )
     app.state.services = svc
     harness = Api(app, svc, provider)
@@ -419,7 +425,7 @@ async def test_upload_blocked_without_pii_model(api: Api) -> None:
     def broken() -> Any:
         raise PiiEngineUnavailableError("모델 없음")
 
-    object.__setattr__(api.svc, "pii", broken)
+    object.__setattr__(api.svc, "pii", PiiEngines(api.svc.engine, broken))
     kim = await api.client("kim")
     res = await kim.post("/api/documents/upload", files={"file": ("a.txt", CONTRACT.encode())})
     assert (res.status_code, res.json()["code"]) == (503, "PII_ENGINE_UNAVAILABLE")

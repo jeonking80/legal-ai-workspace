@@ -5,19 +5,25 @@
 
 from __future__ import annotations
 
+import logging
 import re
+import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol, Self
 
+import re2
 import yaml
-from pydantic import BaseModel, ConfigDict
 
 from app.core.errors import AppError
 from app.core.model_files import PinnedModel
 from app.pii import patterns
+
+logger = logging.getLogger(__name__)
+# 문서 하나에서 예외 표현을 찾는 데 쓰는 시간
+ALLOW_SECONDS = 5.0
 
 
 class PiiEngineUnavailableError(AppError):
@@ -27,6 +33,11 @@ class PiiEngineUnavailableError(AppError):
 
 class InvalidPiiSpanError(AppError):
     code = "INVALID_PII_SPAN"
+    http_status = 422
+
+
+class InvalidPiiRuleError(AppError):
+    code = "INVALID_PII_RULE"
     http_status = 422
 
 
@@ -54,17 +65,61 @@ class NerModel(Protocol):
 class NerConfig(PinnedModel):
     config: str
 
+    @classmethod
+    def load(cls, path: Path) -> Self:
+        return cls.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
 
-class PiiRules(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    version: str
-    allow_patterns: list[re.Pattern[str]]
-    not_person: list[str]
-    ner: NerConfig
+
+def load_ner(path: Path, models_dir: Path) -> NerModel:
+    """모델이 없거나 손상되면 정규식만으로 우회하지 않고 막는다."""
+    config = NerConfig.load(path)
+    try:
+        from app.pii.ner_onnx import OnnxNer
+
+        directory = config.verify(models_dir)
+        return OnnxNer(
+            directory / config.model, directory / config.tokenizer, directory / config.config
+        )
+    except Exception as err:
+        raise PiiEngineUnavailableError(
+            "개인정보 탐지 모델을 불러올 수 없어 문서를 받을 수 없습니다"
+        ) from err
+
+
+@dataclass(frozen=True)
+class PiiRules:
+    """화면에서 바꿀 수 있는 예외. 완전히 포함된 탐지 결과를 버릴 표현과, 이름이 아닌 낱말."""
+
+    # 표준 re 는 식 하나로 서버를 멈출 수 있어 되짚기가 없는 re2 만 쓴다.
+    allow_patterns: tuple[Any, ...]
+    not_person: frozenset[str]
 
     @classmethod
-    def load(cls, path: Path) -> PiiRules:
-        return cls.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    def build(cls, allow_patterns: Iterable[str], not_person: Iterable[str]) -> PiiRules:
+        options = re2.Options()
+        options.log_errors = False
+        compiled = []
+        for pattern in allow_patterns:
+            try:
+                compiled.append(re2.compile(pattern, options))
+            except re2.error as err:
+                raise InvalidPiiRuleError(f"쓸 수 없는 식입니다: {pattern}") from err
+        return cls(tuple(compiled), frozenset(not_person))
+
+    def allowed(self, text: str) -> list[tuple[int, int]]:
+        """re2 도 찾기 한 번만 글 길이에 비례한다. 되풀이해 찾는 시간은 여기서 막는다.
+
+        다 찾지 못하면 예외가 덜 적용될 뿐이라 더 많이 가리는 쪽이 된다.
+        """
+        found: list[tuple[int, int]] = []
+        deadline = time.monotonic() + ALLOW_SECONDS
+        for pattern in self.allow_patterns:
+            for m in pattern.finditer(text):
+                found.append(m.span())
+                if time.monotonic() > deadline:
+                    logger.warning("개인정보 예외 표현을 찾는 시간이 한도를 넘었습니다")
+                    return found
+        return found
 
 
 @dataclass(frozen=True)
@@ -127,25 +182,6 @@ class PiiEngine:
         self._ner = ner
         self._rules = rules
 
-    @classmethod
-    def from_config(cls, rules_path: Path, models_dir: Path) -> PiiEngine:
-        """모델이 없거나 손상되면 정규식만으로 우회하지 않고 막는다."""
-        rules = PiiRules.load(rules_path)
-        try:
-            from app.pii.ner_onnx import OnnxNer
-
-            directory = rules.ner.verify(models_dir)
-            ner = OnnxNer(
-                directory / rules.ner.model,
-                directory / rules.ner.tokenizer,
-                directory / rules.ner.config,
-            )
-        except Exception as err:
-            raise PiiEngineUnavailableError(
-                "개인정보 탐지 모델을 불러올 수 없어 문서를 받을 수 없습니다"
-            ) from err
-        return cls(ner, rules)
-
     def detect(self, text: str) -> list[PiiSpan]:
         """겹치지 않는 구간을 위치 순서로 돌려준다."""
         try:
@@ -155,9 +191,7 @@ class PiiEngine:
         confirmed, candidates = self._deterministic(text)
         candidates += [_tidy_name(text, s) for s in ner_spans if s.start < s.end]
 
-        allowed = [
-            m.span() for pattern in self._rules.allow_patterns for m in pattern.finditer(text)
-        ]
+        allowed = self._rules.allowed(text)
         candidates = [
             s
             for s in candidates

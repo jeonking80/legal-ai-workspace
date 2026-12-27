@@ -330,6 +330,23 @@ class PromptSearchConfig(Base):
     created_at: Mapped[datetime] = _now()
 
 
+class PiiRuleVersion(Base):
+    """개인정보 탐지의 예외 규칙. 저장한 내용은 고치지 않고 새 버전만 만든다."""
+
+    __tablename__ = "pii_rule_versions"
+    __table_args__ = (
+        Index("uq_pii_rules_active", "is_active", unique=True, postgresql_where=text("is_active")),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    version_tag: Mapped[str] = mapped_column(Text, unique=True)
+    note: Mapped[str] = mapped_column(Text)
+    allow_patterns: Mapped[list[str]] = mapped_column(JSONB)
+    not_person: Mapped[list[str]] = mapped_column(JSONB)
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = _now()
+
+
 class EvalDataset(Base):
     """실행한 평가셋의 사본. 파일이 나중에 바뀌어도 무엇으로 채점했는지 남는다."""
 

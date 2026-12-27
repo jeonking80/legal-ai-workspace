@@ -1,0 +1,13 @@
+# 로컬 이름·주소 탐지 모델. 파일이 없거나 해시가 다르면 업로드·사실관계 접수를 막는다(Fail-closed).
+# 설치: cd backend && uv run python -m app.core.model_files
+# 예외 규칙(allow_patterns, not_person)은 DB 의 규칙 버전이 기준이며 `관리` 화면에서 바꾼다.
+repo: Timu-code/hahoe-ko-pii-ner
+revision: d7a266bfad4bdd511a9c25f5425f6413b8e004c7
+license: Apache-2.0
+model: onnx/model_quantized.onnx
+tokenizer: tokenizer.json
+config: config.json
+files:
+  onnx/model_quantized.onnx: b11da0bb903fda5634d8377f97460d15abecf902bea519f99a41b5b0f419eabd
+  tokenizer.json: 9bc85a2412ae3694bffac69cb152a9aafd59fd0357e540a343fa9daa62099c38
+  config.json: 6eb2b024f6144b5df04be1304997765aa8518420998ab1f3151a50f570ba0f91

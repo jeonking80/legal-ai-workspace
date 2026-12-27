@@ -265,7 +265,7 @@ async def test_every_query_gets_its_best_source(api: Api, monkeypatch: pytest.Mo
     assert all(str(c) in script.prompts[STEPS[2]][0] for c in firsts)
 
 
-def test_one_case_does_not_push_out_its_own_other_holding(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_one_case_does_not_push_out_its_own_other_holding() -> None:
     """같은 판결은 한 건으로 세고 넷째 판결은 받지 않는다. 길이를 넘는 것은 건너뛴다."""
 
     def holding(case: uuid.UUID, size: int = 100) -> RetrievedChunk:
@@ -296,6 +296,8 @@ async def test_signature_block_takes_no_source_slot(
         await step(kim, draft_id)
     prompt = script.prompts[STEPS[2]][0]
     assert str(first.chunk_id) not in prompt and str(second.chunk_id) in prompt
+    # 빠진 자리만큼 뒤의 자료가 앞당겨져 1위가 된다.
+    assert prompt.index("<source ") == prompt.index(f'<source chunk_id="{second.chunk_id}"')
 
 
 async def test_article_named_in_a_query_is_recognized(api: Api) -> None:

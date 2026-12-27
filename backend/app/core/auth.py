@@ -11,8 +11,8 @@ from datetime import UTC, datetime, timedelta
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
-from sqlalchemy import delete, insert, select
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy import delete, func, insert, select
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.errors import AppError
 from app.db.models import User, UserSession
@@ -81,6 +81,15 @@ async def create_user(
             )
         )
     return user_id
+
+
+async def lock_role(conn: AsyncConnection, user_id: uuid.UUID, *, shared: bool = False) -> None:
+    """역할을 바꾸는 일과 그 역할을 믿고 배정하는 일이 엇갈리지 않게 거래가 끝날 때까지 잠근다.
+
+    app_runtime 은 users 를 고칠 권한이 없어 행 잠금을 쓸 수 없다.
+    """
+    lock = func.pg_advisory_xact_lock_shared if shared else func.pg_advisory_xact_lock
+    await conn.execute(select(lock(func.hashtextextended(f"role:{user_id}", 0))))
 
 
 async def login(engine: AsyncEngine, email: str, password: str) -> tuple[str, CurrentUser]:

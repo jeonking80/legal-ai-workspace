@@ -75,7 +75,7 @@ legal-ai-workspace/
 ├── config/
 │   ├── models.yaml                 # 경량/주력 모델 티어 · 단가표 · 임베딩 모델 리비전
 │   ├── budget.yaml                 # 작업별/기간별/임시 시연 상한 설정(1회 실측 후 확정)
-│   └── pii_rules.yaml              # 정규식 패턴·생년월일 제외 Allowlist·NER 리비전
+│   └── pii_model.yaml              # NER 모델 리비전(예외 규칙은 0010 부터 DB)
 ├── corpus/
 │   └── housing_lease/
 │       ├── manifest.json           # 출처·시행일/선고일·버전·sha256·phase(1|2)
@@ -185,11 +185,11 @@ legal-ai-workspace/
 
 ### 3.1 PII 탐지 파이프라인 (정규식 + 로컬 한국어 NER + Allowlist)
 1. **1차 정규식(결정론적, 체크섬 검증)**: 주민/외국인등록번호(체크섬), 휴대전화/유선전화, 이메일, 계좌번호, 사업자등록번호, 카드번호(Luhn), 도로명/지번 주소 패턴.
-2. **법률 오탐 방어 Allowlist (`config/pii_rules.yaml`)**:
+2. **법률 오탐 방어 Allowlist (`pii_rule_versions`)**:
    - `제\d+조(의\d+)?`, `제\d+항`, 사건번호(`\d{4}[가-힣]{1,2}\d+`), 계약/법령 날짜·기간, 보증금/차임 금액, 공공기관명.
    - **생년월일 보호 우선순위**: `"생년월일"`, `"출생"`, `"출생일"`, `"주민등록번호"` 문맥과 결합된 날짜, 6자리 숫자(예: `850101`), 또는 **성명/인물 엔티티 직후 괄호 내 날짜(예: `홍길동(1985.03.12)`)**는 **날짜 Allowlist에서 명시적으로 제외**하고 항상 PII로 탐지한다.
 3. **2차 로컬 한국어 NER (비-LLM, CPU 추론, Fail-closed)**:
-   - 선정 기준: 허용적 라이선스(비-AGPL) · 메모리 상한 · CPU 지연 · Hugging Face 리비전 SHA 고정(`config/pii_rules.yaml`).
+   - 선정 기준: 허용적 라이선스(비-AGPL) · 메모리 상한 · CPU 지연 · Hugging Face 리비전 SHA 고정(`config/pii_model.yaml`).
    - Phase 1 구현 시 `evals/pii_benchmark.json`으로 후보 비교 후 확정(Recall `≥ 98%`, Precision `≥ 90%`).
    - **Fail-closed 원칙**: NER 모델이 미설치되었거나 로드에 실패하면 정규식 단독으로 우회하지 않고 **`PiiEngineUnavailableError`로 업로드 및 사실관계 접수를 즉시 차단**.
 4. **치환 규칙 (유형+인덱스형 가명, 복원 매핑 영구 미저장)**:
@@ -401,9 +401,10 @@ stateDiagram-v2
 | P3 | `POST /api/evals/runs/{id}/items/{item_id}/judgment` | 사람 판정·루브릭 점수·오류 분류(감사 로그 필수) | **`reviewer`** |
 | P3 | `POST /api/evals/estimate` · `POST /api/evals/runs` · `POST /api/evals/runs/{id}/estimate` · `/resume` · `/stop` | 최대 비용 계산, Eval 시작(`202`)·이어 하기·중지(모든 실호출 `eval_*` 응답 캐시 읽기 Bypass) | **`reviewer`** |
 | P3 | `GET /api/admin/audit-logs` | 감사 로그 필터·페이지네이션 조회 | **`admin`** |
-| P3 | `GET/PUT /api/admin/pii-rules` | PII 정규식·Allowlist 규칙 관리 | **`admin`** |
+| P3 | `GET/POST /api/admin/pii-rules` · `POST /api/admin/pii-rules/{id}/activate` | 개인정보 예외 규칙의 버전 조회·저장·되돌리기(평가 문항 기준 통과 필수) | **`admin`** |
+| P3 | `GET /api/admin/documents` | 공개 자료의 모든 버전 조회 | **`admin`** |
 | P3 | `PUT /api/admin/budget/policies` · `POST /api/admin/budget/unlock` | 상한 조정 및 해제(`new_limit` 또는 `one_time_override_tokens` 필수) | **`admin`** *(P1~2 CLI 대행)* |
-| P3 | `GET/PUT /api/admin/users/{id}/role` | RBAC 역할 관리 | **`admin`** |
+| P3 | `GET /api/admin/users` · `PUT /api/admin/users/{id}/role` | 사용자 목록, 역할 변경 | **`admin`** |
 | P3 | `POST /api/roi/work-time` · `POST /api/roi/baselines` · `GET /api/roi/summary` | 작업 시간 기록, 수기 기준값 등록, E2E 단축률·오류 리포트 | 기록 인증 전체 / 기준값·요약 `reviewer`, `admin` |
 
 ---
@@ -587,3 +588,8 @@ stateDiagram-v2
 | 6.1 행 보안(0009) | `documents`·`draft_runs`·`draft_steps` 에 켰다. `app_console` 은 공개 자료와 평가용 계정의 행만 보고, 공개 자료는 고치거나 지우지 못한다. `app_runtime` 은 평가용 계정의 행만 보지 못한다. 평가용 계정은 마이그레이션이 만들고 `eval_account_id()` 로 찾는다. |
 | 7.x 실행 | 전역·실행별 잠금을 한 연결이 쥐고 문항과 초안 단계마다, 그리고 결과를 저장하기 전에 그 연결을 확인한다. 잠금을 잃으면 상태를 건드리지 않고 멈춘다. 죽은 실행은 서버가 켜질 때나 다음 실행이 시작될 때 두 잠금을 얻은 뒤 `interrupted` 로 바꾸고, 열린 예약을 `expired_estimated` 로 적는다. 보고서에 추정분을 따로 보인다. |
 | 7.x 운영 전환 | 운영 버전과 달라진 부분에 따라 A·B 평가를 요구한다. 지금 평가셋 파일·고정 문구·모델·자료와 조건이 같고 캐시를 읽지 않은 전체 실행 중 **가장 최근 것**으로 정한다. 측정값이 없거나, 미검증 인용이 노출됐거나, 완성하지 못한 초안·답을 받지 못한 문항·판정 대기가 남으면 막는다. 한 번 운영한 버전은 평가 없이 되돌린다. |
+| 6.1 `pii_rule_versions` | 0010. 개인정보 탐지의 예외 표현과 이름이 아닌 낱말을 버전으로 둔다. 내용은 추가만 되고 `is_active` 만 바뀐다. 첫 값은 `0010_first_pii_rules.json` 에 고정했고, YAML(`config/pii_model.yaml`)에는 모델 정보만 남겼다. 운영 규칙은 요청마다 DB 에서 읽고 모델은 한 번만 불러온다. |
+| 6.1 `app_console` 권한(0010) | 사용자의 이메일·역할 조회와 `role` 변경, 세션 삭제, 예산 상한·확정 상태 변경, 감사 기록 조회, 규칙 버전 추가. 비밀번호·세션 해시는 읽지 못하고, 시연 누적 구간과 저장한 규칙 내용은 고치지 못한다. |
+| 6.3 역할 변경 | 관리자 행을 모두 잠근 거래 안에서 관리자 확인, 변경, 세션 삭제, 배정 해제, 감사 기록을 함께 한다. 자기 역할은 바꿀 수 없으므로 관리자는 늘 한 명 이상 남는다. 배정은 `release_reviews()`(주인 권한 함수)가 풀며, 검토자가 아닌 사용자의 승인·반려 전 초안에만 듣는다. 검토자 배정은 역할 변경과 같은 권고 잠금을 써서 엇갈리지 않는다. |
+| 5.x PII 정규식 | 표준 `re` 대신 `google-re2`. 식 50개, 하나에 200자까지. 되풀이해 찾는 시간은 문서마다 5초로 막고, 넘으면 예외를 덜 적용한다(더 많이 가린다). 규칙 저장과 되돌리기 모두 같은 기준을 통과해야 한다. 감사 기록에는 바뀐 개수와 점수만 남긴다. |
+| 6.4 감사 기록 조회 | 번호 기준으로 쪽을 나눠 그사이 기록이 쌓여도 겹치거나 빠지지 않는다. 날짜는 한국 시각이다. |

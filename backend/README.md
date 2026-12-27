@@ -55,7 +55,7 @@ TEST_ADMIN_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres u
 - `app/pii/`: 탐지 엔진, 가명 치환, 검수 중 원본 임시 보관소(메모리, 30분).
 
 이름·주소 문맥은 로컬 NER 모델이 맡는다. 모델 파일은 저장소에 넣지 않으므로 처음 한 번
-받아야 한다. 버전과 SHA-256 은 `config/pii_rules.yaml` 에 고정되어 있다.
+받아야 한다. 버전과 SHA-256 은 `config/pii_model.yaml` 에 고정되어 있다.
 
 ```bash
 uv run python -m app.core.model_files
@@ -66,8 +66,11 @@ uv run python -m app.core.model_files
 다시 확인한다.
 
 ```bash
-uv run python -m app.pii.benchmark   # 회귀용(benchmark)과 확인용(holdout) 점수
+uv run python -m app.pii.benchmark   # 운영 중인 규칙의 회귀용(benchmark)·확인용(holdout) 점수. DB 가 필요하다
 ```
+
+예외 규칙(`allow_patterns`, `not_person`)은 DB 의 버전(`pii_rule_versions`)이 기준이고 `관리 > 개인정보 규칙` 에서 바꾼다.
+위 기준을 넘고 확인용 재현율이 지금 버전보다 낮아지지 않아야 저장되며, 저장하면 다음 요청부터 바로 쓴다.
 
 `evals/pii_holdout.json` 은 규칙을 고칠 때 보지 않는 확인용이다.
 
@@ -128,6 +131,12 @@ uv run python -m app.cli eval review --run <ID> --item b-04 --scores 2,1,2,2,1 -
 - `eval resume` 은 공급자 장애로 답을 받지 못한 문항도 다시 묻는다. 같은 실행을 동시에 두 번 돌릴 수 없다.
 - 금지 표현에는 맞는 부연 설명이 걸리지 않을 문구만 적는다. 예/아니요 결론은 극성으로 판정한다.
 - 정답 인용 ID 가 색인에 없으면 실행하지 않는다.
+
+### 관리 화면
+
+관리자로 로그인하면 머리글에 `관리`(`/admin`)가 보인다. 감사 기록, 사용자 역할, 예산 한도와 중단 해제, 개인정보 규칙,
+공개 자료의 버전을 다룬다. 계정 만들기, 시연 누적 구간(`--new-window`), 자료 등록은 명령줄에서만 한다.
+마지막 관리자가 로그인할 수 없게 되면 `app_owner` 계정으로 DB 를 직접 고쳐야 한다.
 
 ### 설정 버전과 화면에서의 평가
 

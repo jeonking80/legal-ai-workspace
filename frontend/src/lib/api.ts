@@ -68,6 +68,7 @@ export interface BudgetItem {
   calibration_status: "pending" | "calibrated";
   max_tokens: number | null;
   max_cost_usd: string | number | null;
+  one_time_override_tokens?: number;
   hard_stop_locked: boolean;
   locked_reason: string | null;
   consumed_tokens?: number;
@@ -293,6 +294,50 @@ export interface EvalDatasetDetail {
   items: EvalDatasetItem[];
 }
 
+export interface AuditFilter {
+  start?: string;
+  end?: string;
+  event_type?: string;
+  actor_id?: string;
+}
+export interface AuditEntry {
+  id: number;
+  event_type: string;
+  actor: string | null;
+  actor_role: string;
+  target_type: string | null;
+  target_id: string | null;
+  detail: Record<string, unknown>;
+  created_at: string;
+}
+export interface AdminUser extends User {
+  is_active: boolean;
+  created_at: string;
+}
+export interface CorpusVersion {
+  id: string;
+  doc_type: DocumentSummary["doc_type"];
+  title: string;
+  version: string;
+  effective_date: string | null;
+  superseded_at: string | null;
+  created_at: string;
+}
+export interface PiiRuleVersion {
+  id: string;
+  version_tag: string;
+  note: string;
+  allow_patterns: string[];
+  not_person: string[];
+  is_active: boolean;
+  created_at: string;
+  author: string | null;
+}
+interface Noted {
+  note: string;
+  pii_confirmed: boolean;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -326,9 +371,9 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-function post<T>(path: string, body: unknown = {}): Promise<T> {
+function post<T>(path: string, body: unknown = {}, method = "POST"): Promise<T> {
   return call<T>(path, {
-    method: "POST",
+    method,
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -412,6 +457,30 @@ export const api = {
     body: { sha256: string; correct: boolean; note: string; pii_confirmed: boolean },
   ) => post<void>(`/evals/datasets/${name}/items/${encodeURIComponent(item)}/review`, body),
   budget: () => call<BudgetItem[]>("/budget/status"),
+  auditLogs: (filter: AuditFilter & { before?: number }) => {
+    const given = Object.entries(filter).flatMap(([k, v]) => (v ? [[k, String(v)]] : []));
+    return call<{ items: AuditEntry[]; next: number | null }>(`/admin/audit-logs?${new URLSearchParams(given)}`);
+  },
+  adminDocuments: () => call<CorpusVersion[]>("/admin/documents"),
+  adminUsers: () => call<AdminUser[]>("/admin/users"),
+  changeRole: (id: string, role: User["role"]) => post<void>(`/admin/users/${id}/role`, { role }, "PUT"),
+  setBudget: (
+    body: Noted & { scope: string; max_tokens: number | null; max_cost_usd: string | null; calibrated: boolean },
+  ) => post<void>("/admin/budget/policies", body, "PUT"),
+  unlockBudget: (
+    body: Noted & {
+      scope: string;
+      new_limit_tokens: number | null;
+      new_limit_cost_usd: string | null;
+      one_time_override_tokens: number | null;
+    },
+  ) => post<void>("/admin/budget/unlock", body),
+  piiRules: () =>
+    call<{ limits: { patterns: number; pattern_chars: number }; versions: PiiRuleVersion[] }>("/admin/pii-rules"),
+  savePiiRules: (body: Noted & { base_id: string; allow_patterns: string[]; not_person: string[] }) =>
+    post<{ recall: number; precision: number }>("/admin/pii-rules", body),
+  activatePiiRules: (id: string) =>
+    post<{ recall: number; precision: number }>(`/admin/pii-rules/${id}/activate`),
 };
 
 export function messageOf(error: unknown): string {

@@ -25,6 +25,7 @@ dependencies = [
   "python-multipart>=0.0.37",
   "pgvector>=0.5.1",
   "kiwipiepy>=0.26.0",
+  "google-re2>=1.1",
 ]
 
 [dependency-groups]
@@ -65,5 +66,5 @@ plugins = ["pydantic.mypy"]
 files = ["app"]
 
 [[tool.mypy.overrides]]
-module = ["pypdfium2.*", "onnxruntime.*", "kiwipiepy.*"]
+module = ["pypdfium2.*", "onnxruntime.*", "kiwipiepy.*", "re2.*"]
 ignore_missing_imports = true
