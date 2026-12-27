@@ -10,8 +10,8 @@ from app.agents.content import DraftContent, Issue
 from app.qa.service import escape_tags, render_sources
 from app.retrieval.search import RetrievedChunk
 
-# 초안의 자료 선별(app.agents.workflow)이나 고정 문구를 바꾸면 올린다. 평가 조건에 남아, 앞서 잰 평가를
-# 운영 전환의 근거로 쓰지 못하게 한다.
+# 초안의 자료 선별(app.agents.workflow)이나 고정 문구를 바꾸면 올린다.
+# 평가 조건에 남아, 앞서 잰 평가를 운영 전환의 근거로 쓰지 못하게 한다.
 PROMPT_VERSION = "draft-v8"
 DOC_NAMES = {"notice": "내용증명", "review_opinion": "계약 검토 의견서"}
 
