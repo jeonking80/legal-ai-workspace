@@ -2,7 +2,7 @@
 
 고정 문구: 근거 자료만 쓰기, 인용 형식, 가명 보존, 자료 안의 지시 거부, 판정 등급의 뜻.
 고정 문구를 바꾸면 qa 는 `app.qa.service.PROMPT_VERSION`, 나머지는
-`app.agents.prompts.PROMPT_VERSION` 을 올린다.
+`app.agents.prompts.PROMPT_VERSION` 을 올린다. 초안의 자료 선별을 바꿔도 올린다.
 """
 
 from __future__ import annotations
