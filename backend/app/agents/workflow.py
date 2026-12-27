@@ -36,6 +36,7 @@ from app.agents.content import (
 from app.agents.drafts import (
     VersionConflictError,
     content_sha256,
+    current_reviewer,
     load_draft,
     update_draft,
     write_draft_audit,
@@ -632,6 +633,8 @@ class DraftWorkflowEngine:
                 status=_S.INDEPENDENT_VERIFICATION,
                 final_draft_json=content,
                 verified_content_sha256=None,
+                # 반려된 뒤 역할이 바뀐 사람에게 묶여 아무도 못 보는 초안이 되지 않게 한다.
+                reviewer_id=await current_reviewer(conn, row.reviewer_id),
             )
 
     async def revise(
@@ -639,10 +642,14 @@ class DraftWorkflowEngine:
     ) -> None:
         """반려된 초안을 검토 의견대로 AI 가 다시 쓰게 한다. 앞 단계 결과는 그대로 쓴다."""
         async with self._engine.begin() as conn:
-            await _for_edit(conn, user, draft_id, _S.DRAFT_GENERATION)
+            row = await _for_edit(conn, user, draft_id, _S.DRAFT_GENERATION)
             await _mark(conn, user, draft_id, REVISE, {"instruction": instruction_masked})
             await update_draft(
-                conn, draft_id, status=_S.DRAFT_GENERATION, verified_content_sha256=None
+                conn,
+                draft_id,
+                status=_S.DRAFT_GENERATION,
+                verified_content_sha256=None,
+                reviewer_id=await current_reviewer(conn, row.reviewer_id),
             )
 
 

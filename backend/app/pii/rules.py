@@ -14,7 +14,7 @@ from sqlalchemy import Row, Select, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.audit import write_audit
-from app.core.auth import CurrentUser
+from app.core.auth import CurrentUser, ForbiddenError
 from app.core.errors import AppError
 from app.db.models import PiiRuleVersion, User
 from app.pii import benchmark
@@ -132,7 +132,7 @@ class PiiRuleConsole:
         scores = await asyncio.to_thread(self._check, _rules(current), rules)
         version_id = uuid.uuid4()
         async with self._engine.begin() as conn:
-            await self._retire(conn, current.id)
+            await self._retire(conn, user, current.id)
             count = await conn.scalar(select(func.count()).select_from(PiiRuleVersion))
             tag = f"v{(count or 0) + 1}"
             await conn.execute(
@@ -166,7 +166,7 @@ class PiiRuleConsole:
             raise InvalidPiiRuleError("이미 운영 중인 버전입니다")
         scores = await asyncio.to_thread(self._check, _rules(current), _rules(chosen))
         async with self._engine.begin() as conn:
-            await self._retire(conn, current.id)
+            await self._retire(conn, user, current.id)
             await conn.execute(
                 update(PiiRuleVersion).where(PiiRuleVersion.id == version_id).values(is_active=True)
             )
@@ -177,8 +177,12 @@ class PiiRuleConsole:
         return {"id": version_id, **scores}
 
     @staticmethod
-    async def _retire(conn: AsyncConnection, current_id: uuid.UUID) -> None:
-        """채점하는 동안 운영 버전이 바뀌었으면 그 채점은 근거가 되지 않는다."""
+    async def _retire(conn: AsyncConnection, user: CurrentUser, current_id: uuid.UUID) -> None:
+        """채점하는 동안 관리자가 아니게 되었거나 운영 버전이 바뀌었으면 저장하지 않는다."""
+        admin = select(User.id).where(User.id == user.id, User.role == "admin", User.is_active)
+        # 역할 변경이 관리자 행을 잠그므로, 진행 중인 변경이 있으면 끝난 뒤의 역할을 본다.
+        if await conn.scalar(admin.with_for_update(read=True)) is None:
+            raise ForbiddenError("관리자만 할 수 있습니다")
         done = await conn.execute(
             update(PiiRuleVersion)
             .where(PiiRuleVersion.id == current_id, PiiRuleVersion.is_active)

@@ -6,7 +6,7 @@ import { TABLE } from "@/components/eval-runs";
 import { Button, Modal, Notice } from "@/components/ui";
 import { useLoaded } from "@/components/use-loaded";
 import { api, type BudgetItem } from "@/lib/api";
-import { amount, positive } from "@/lib/admin";
+import { amount, plain, positive, positiveInteger } from "@/lib/admin";
 import { SCOPE_LABELS } from "@/lib/budget";
 
 const INPUT = "mt-1 w-full rounded-md border border-line bg-paper px-3 py-2 text-sm font-normal";
@@ -116,13 +116,15 @@ function BudgetForm({
 }) {
   const label = SCOPE_LABELS[item.scope] ?? item.scope;
   const [tokens, setTokens] = useState(unlock ? "" : String(item.max_tokens ?? ""));
-  const [cost, setCost] = useState(unlock || item.max_cost_usd === null ? "" : String(Number(item.max_cost_usd)));
+  const [cost, setCost] = useState(unlock ? "" : plain(item.max_cost_usd));
   const [once, setOnce] = useState("");
   const [calibrated, setCalibrated] = useState(item.calibration_status === "calibrated");
   const noted = useNotedSave(onError);
 
-  const filled = [tokens, cost, once].filter((v) => v.trim());
-  const valid = filled.length > 0 && filled.every(positive);
+  const filled = (v: string) => !!v.trim();
+  const entered = [tokens, cost, once].some(filled);
+  const right = [tokens, once].filter(filled).every(positiveInteger) && [cost].filter(filled).every(positive);
+  const valid = entered && right;
   const number = (value: string) => (value.trim() ? Number(value) : null);
 
   return (
@@ -176,7 +178,9 @@ function BudgetForm({
             확정한 한도(끄면 이 항목의 요청을 거부합니다)
           </label>
         )}
-        {!valid && filled.length > 0 && <p className="text-sm text-warn">0보다 큰 숫자를 쉼표 없이 적어 주세요.</p>}
+        {!right && (
+          <p className="text-sm text-warn">0보다 큰 숫자를 쉼표 없이 적어 주세요. 토큰은 소수로 적을 수 없습니다.</p>
+        )}
         {noted.field("사유")}
         <div className="flex justify-end gap-2">
           <Button variant="plain" onClick={onClose}>

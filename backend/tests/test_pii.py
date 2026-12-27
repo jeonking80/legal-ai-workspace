@@ -18,6 +18,7 @@ from app.pii.engine import (
     PiiKind,
     PiiRules,
     PiiSpan,
+    _covers,
     load_ner,
     mask,
 )
@@ -298,6 +299,29 @@ def test_slow_rule_gives_up_and_masks_more(monkeypatch: pytest.MonkeyPatch) -> N
     started = time.monotonic()
     found = rules.allowed(text)
     assert time.monotonic() - started < 2 and 0 < len(found) < len(text)
+
+
+def test_empty_matches_are_refused_or_ignored() -> None:
+    """빈 구간은 아무것도 빼지 못하면서 글자 수만큼 쌓인다."""
+    for pattern in (r"\d*원?", "z?0?"):
+        with pytest.raises(InvalidPiiRuleError, match="빈 글"):
+            PiiRules.build([pattern], [])
+    # 빈 글에는 안 걸려도 글 안에서 빈 구간만 찾는 식
+    assert PiiRules.build([r"\b"], []).allowed("a b " * 100) == []
+
+
+def test_time_limit_holds_between_patterns(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.pii.engine.ALLOW_SECONDS", -1.0)
+    assert PiiRules.build(["없음", "가"], []).allowed("가") == []
+
+
+def test_exception_must_cover_the_whole_candidate() -> None:
+    """맞닿은 두 예외에 걸친 후보는 빼지 않는다."""
+    covers = _covers([(4, 6), (0, 10), (12, 15), (15, 20)])
+    assert [covers(*s) for s in ((5, 9), (0, 10), (12, 15), (13, 18), (9, 11), (25, 26))] == [
+        True, True, True, False, False, False,
+    ]  # fmt: skip
+    assert not _covers([])(0, 1)
 
 
 @pytest.mark.parametrize(

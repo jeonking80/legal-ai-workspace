@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +13,11 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.agents.drafts import load_draft
 from app.core.auth import CurrentUser, ForbiddenError, create_user
 from tests.helpers import FIRST_PII, rows, set_policies
 from tests.test_api import PASSWORD, Api, api, confirm, upload  # noqa: F401
-from tests.test_drafts import make_draft, make_pending, user_id
+from tests.test_drafts import DRAFT, make_draft, make_pending, user_id
 
 
 async def someone(owner: AsyncEngine, name: str) -> CurrentUser:
@@ -141,6 +143,11 @@ async def test_audit_logs_are_filtered_and_paged(api: Api, owner: AsyncEngine) -
         ({"actor_id": str(kim.id)}, ["A"]),
     ):
         assert [i["event_type"] for i in (await find(**params))["items"]] == expected
+    # 날짜 칸이 낼 수 있는 양 끝도 오류가 되지 않는다.
+    edge = await find(start="0001-01-01", end="9999-12-31")
+    assert len(edge["items"]) == 50
+    for bad in ({"before": 10**30}, {"event_type": "\x00"}):
+        assert (await root.get("/api/admin/audit-logs", params=bad)).status_code == 422
     (entry,) = (await find(event_type="A"))["items"]
     assert (entry["actor"], entry["actor_role"]) == ("kim", "practitioner")
 
@@ -259,6 +266,92 @@ async def test_assignment_waits_for_a_role_change(
         assert not waiting.done()
         await conn.execute(text("UPDATE users SET role = 'practitioner' WHERE name = 'rev'"))
     assert (await waiting).status_code == 422
+
+
+async def rejected_draft(kim: Any, owner: AsyncEngine, reviewer: str) -> tuple[str, dict[str, Any]]:
+    """검토자가 배정된 채 반려된 초안과, 그대로 다시 내는 수정 요청"""
+    draft = await make_draft(kim)
+    digest = await make_pending(owner, draft)
+    body = {"reviewer_id": reviewer}
+    assert (await kim.post(f"/api/drafts/{draft}/assign-reviewer", json=body)).status_code == 204
+    async with owner.begin() as conn:
+        await conn.execute(text("UPDATE draft_runs SET status = 'REJECTED'"))
+    (section,) = DRAFT["sections"]
+    paragraphs = [{"text": p["text"], "citation_ids": []} for p in section["paragraphs"]]
+    return draft, {
+        "title": DRAFT["title"],
+        "sections": [{"heading": section["heading"], "paragraphs": paragraphs}],
+        "expected_content_sha256": digest,
+    }
+
+
+async def reviewer_of(owner: AsyncEngine, draft: str) -> str | None:
+    (row,) = await rows(owner, f"SELECT reviewer_id FROM draft_runs WHERE id = '{draft}'")
+    return row["reviewer_id"] and str(row["reviewer_id"])
+
+
+@pytest.mark.parametrize("action", ["edit", "revise"])
+@pytest.mark.parametrize("demoted", [True, False])
+async def test_resubmitted_draft_keeps_only_a_current_reviewer(
+    api: Api,  # noqa: F811
+    owner: AsyncEngine,
+    action: str,
+    demoted: bool,
+) -> None:
+    kim, reviewer = await api.client("kim"), await user_id(owner, "rev")
+    draft, body = await rejected_draft(kim, owner, reviewer)
+    if demoted:
+        assert (await change(await api.client("root"), reviewer, "practitioner")).status_code == 204
+        assert await reviewer_of(owner, draft) == reviewer  # 반려한 기록은 남는다
+    res = await kim.post(f"/api/drafts/{draft}/{action}", json=body if action == "edit" else {})
+    assert res.status_code == 204, res.text
+    assert await reviewer_of(owner, draft) == (None if demoted else reviewer)
+
+
+async def test_role_change_waits_for_a_resubmission(
+    api: Api,  # noqa: F811
+    owner: AsyncEngine,
+) -> None:
+    """다시 내는 중인 초안은 아직 반려 상태로 보이므로, 끝나기를 기다렸다가 배정을 푼다."""
+    kim, reviewer = await api.client("kim"), await user_id(owner, "rev")
+    draft, _ = await rejected_draft(kim, owner, reviewer)
+    root = await someone(owner, "root")
+    async with owner.begin() as conn:
+        # edit 이 역할을 확인하고 아직 커밋하지 않은 순간
+        await conn.execute(text("UPDATE draft_runs SET status = 'INDEPENDENT_VERIFICATION'"))
+        changing = asyncio.create_task(
+            api.svc.admin.change_role(root, uuid.UUID(reviewer), "practitioner")
+        )
+        await asyncio.sleep(0.3)
+        assert not changing.done()
+    await changing
+    assert await reviewer_of(owner, draft) is None
+
+
+async def test_reassignment_and_role_change_do_not_deadlock(
+    api: Api,  # noqa: F811
+    owner: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kim, reviewer = await api.client("kim"), await user_id(owner, "rev")
+    draft = await make_draft(kim)
+    url, body = f"/api/drafts/{draft}/assign-reviewer", {"reviewer_id": reviewer}
+    assert (await kim.post(url, json=body)).status_code == 204
+    started = asyncio.Event()
+
+    async def slow(*args: Any, **kwargs: Any) -> Any:
+        row = await load_draft(*args, **kwargs)
+        started.set()
+        await asyncio.sleep(0.3)  # 초안을 잠근 채 역할 변경이 끼어들 틈을 준다
+        return row
+
+    monkeypatch.setattr("app.agents.drafts.load_draft", slow)
+    assigning = asyncio.create_task(kim.post(url, json=body))
+    await started.wait()
+    root = await someone(owner, "root")
+    await api.svc.admin.change_role(root, uuid.UUID(reviewer), "practitioner")
+    assert (await assigning).status_code == 204
+    assert await reviewer_of(owner, draft) is None
 
 
 async def test_reviews_of_a_current_reviewer_cannot_be_released(
@@ -433,3 +526,47 @@ async def test_concurrent_saves_keep_one_active_version(api: Api) -> None:  # no
     )
     assert sorted(r.status_code for r in results) == [201, 409]
     assert (await current(root))["version_tag"] == "v2"
+
+
+@pytest.mark.usefixtures("small_benchmark")
+async def test_rules_are_checked_after_hidden_characters_are_removed(api: Api) -> None:  # noqa: F811
+    root = await api.client("root")
+    first = await current(root)
+    res = await save(root, first, not_person=["010\u200b-1234-5678"])
+    assert (res.status_code, "개인정보" in res.json()["message"]) == (422, True), res.text
+
+
+@pytest.mark.usefixtures("small_benchmark")
+@pytest.mark.parametrize("action", ["save", "activate"])
+async def test_rules_need_an_administrator_until_the_end(
+    api: Api,  # noqa: F811
+    owner: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+) -> None:
+    """채점하는 몇 초 사이에 관리자가 아니게 된 사람의 저장은 받지 않는다."""
+    client, console = await api.client("root"), api.svc.pii_rules
+    first = await current(client)
+    if action == "activate":
+        res = await save(client, first, not_person=[*first["not_person"], "가나"])
+        assert res.status_code == 201, res.text
+    root, before = await someone(owner, "root"), await current(client)
+    check, loop = console._check, asyncio.get_running_loop()
+
+    async def demote() -> None:
+        async with owner.begin() as conn:
+            await conn.execute(text("UPDATE users SET role = 'reviewer' WHERE name = 'root'"))
+
+    def slow(*args: Any) -> Any:
+        scores = check(*args)
+        asyncio.run_coroutine_threadsafe(demote(), loop).result(10)
+        return scores
+
+    monkeypatch.setattr(console, "_check", slow)
+    with pytest.raises(ForbiddenError):
+        if action == "save":
+            await console.save(root, uuid.UUID(before["id"]), [], ["다라"], "조정")
+        else:
+            await console.activate(root, uuid.UUID(first["id"]))
+    active = await rows(owner, "SELECT id FROM pii_rule_versions WHERE is_active")
+    assert [str(r["id"]) for r in active] == [before["id"]]

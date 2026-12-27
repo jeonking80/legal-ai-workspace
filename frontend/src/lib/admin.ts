@@ -46,11 +46,21 @@ export function detailLines(entry: Pick<AuditEntry, "target_type" | "target_id" 
 /** 금액. 1센트가 안 되는 값이 0으로 보이지 않게 한다. */
 export function amount(value: string | number | null | undefined): string {
   const number = Number(value ?? 0);
+  if (number > 0 && number < 0.0001) return `$${plain(number)}`;
   return `$${number.toFixed(number > 0 && number < 0.01 ? 4 : 2)}`;
+}
+
+/** 서버가 받는 소수 8자리까지, 지수 표기(5e-7) 없이 */
+export function plain(value: string | number | null): string {
+  return value === null ? "" : Number(value).toFixed(8).replace(/\.?0+$/, "");
 }
 
 export function positive(value: string): boolean {
   return /^\d+(\.\d+)?$/.test(value.trim()) && Number(value) > 0;
+}
+
+export function positiveInteger(value: string): boolean {
+  return positive(value) && /^\d+$/.test(value.trim());
 }
 
 function tidy(values: string[]): string[] {

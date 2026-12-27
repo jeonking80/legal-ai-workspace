@@ -8,9 +8,11 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Iterable, Sequence
+from bisect import bisect_right
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from itertools import accumulate
 from pathlib import Path
 from typing import Any, Protocol, Self
 
@@ -101,9 +103,12 @@ class PiiRules:
         compiled = []
         for pattern in allow_patterns:
             try:
-                compiled.append(re2.compile(pattern, options))
+                rule = re2.compile(pattern, options)
             except re2.error as err:
                 raise InvalidPiiRuleError(f"쓸 수 없는 식입니다: {pattern}") from err
+            if rule.search(""):
+                raise InvalidPiiRuleError(f"빈 글에도 맞는 식은 쓸 수 없습니다: {pattern}")
+            compiled.append(rule)
         return cls(tuple(compiled), frozenset(not_person))
 
     def allowed(self, text: str) -> list[tuple[int, int]]:
@@ -114,12 +119,29 @@ class PiiRules:
         found: list[tuple[int, int]] = []
         deadline = time.monotonic() + ALLOW_SECONDS
         for pattern in self.allow_patterns:
+            if time.monotonic() > deadline:
+                break
             for m in pattern.finditer(text):
-                found.append(m.span())
                 if time.monotonic() > deadline:
-                    logger.warning("개인정보 예외 표현을 찾는 시간이 한도를 넘었습니다")
-                    return found
+                    break
+                if m.start() < m.end():
+                    found.append(m.span())
+        if time.monotonic() > deadline:
+            logger.warning("개인정보 예외 표현을 찾는 시간이 한도를 넘었습니다")
         return found
+
+
+def _covers(spans: Iterable[tuple[int, int]]) -> Callable[[int, int], bool]:
+    """어느 한 구간에 완전히 들어가는지 묻는 함수. 구간을 합치면 두 예외에 걸친 것까지 빠진다."""
+    ordered = sorted(spans)
+    starts = [start for start, _ in ordered]
+    furthest = list(accumulate((end for _, end in ordered), max))
+
+    def covered(start: int, end: int) -> bool:
+        i = bisect_right(starts, start)
+        return i > 0 and end <= furthest[i - 1]
+
+    return covered
 
 
 @dataclass(frozen=True)
@@ -191,11 +213,11 @@ class PiiEngine:
         confirmed, candidates = self._deterministic(text)
         candidates += [_tidy_name(text, s) for s in ner_spans if s.start < s.end]
 
-        allowed = self._rules.allowed(text)
+        allowed = _covers(self._rules.allowed(text))
         candidates = [
             s
             for s in candidates
-            if not any(a <= s.start and s.end <= b for a, b in allowed)
+            if not allowed(s.start, s.end)
             and not (s.kind is PiiKind.PERSON and not self._is_name(text[s.start : s.end]))
         ]
         spans = confirmed + candidates

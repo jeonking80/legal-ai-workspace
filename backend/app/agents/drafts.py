@@ -234,6 +234,8 @@ class DraftService:
         self, user: CurrentUser, draft_id: uuid.UUID, reviewer_id: uuid.UUID
     ) -> None:
         async with self._engine.begin() as conn:
+            # 역할 변경도 역할 → 초안 순서로 잠근다. 거꾸로 하면 서로를 기다리다 멈춘다.
+            await lock_role(conn, reviewer_id, shared=True)
             row = await load_draft(conn, draft_id, lock=True)
             # 검토자는 배정을 기다리는 초안을 스스로 맡는 것만 된다. 남의 초안에 멋대로 배정하면
             # 첨부 문서 열람 권한까지 생기기 때문이다.
@@ -244,13 +246,7 @@ class DraftService:
                 raise SelfApprovalError("작성자는 자기 초안의 검토자가 될 수 없습니다")
             if row.status == DraftStatus.APPROVED:
                 raise InvalidDraftStateError("승인이 끝난 초안입니다")
-            await lock_role(conn, reviewer_id, shared=True)
-            valid = await conn.scalar(
-                select(User.id).where(
-                    User.id == reviewer_id, User.role == "reviewer", User.is_active
-                )
-            )
-            if valid is None:
+            if await current_reviewer(conn, reviewer_id) is None:
                 raise InvalidReviewerError("검토자로 지정할 수 없는 사용자입니다")
             await update_draft(conn, draft_id, reviewer_id=reviewer_id)
             await write_draft_audit(
@@ -338,6 +334,13 @@ async def load_draft(conn: AsyncConnection, draft_id: uuid.UUID, *, lock: bool =
     if row is None:
         raise DraftNotFoundError("초안을 찾을 수 없습니다")
     return row
+
+
+async def current_reviewer(conn: AsyncConnection, user_id: uuid.UUID | None) -> uuid.UUID | None:
+    """지금도 검토를 맡을 수 있는 사람이면 그대로, 아니면 None"""
+    return await conn.scalar(
+        select(User.id).where(User.id == user_id, User.role == "reviewer", User.is_active)
+    )
 
 
 async def update_draft(conn: AsyncConnection, draft_id: uuid.UUID, **values: Any) -> None:

@@ -93,7 +93,9 @@ test("중단된 한도만 풀 수 있다", async ({ page }) => {
   await page.getByRole("button", { name: "오늘 중단 풀기" }).click();
   const form = page.getByRole("dialog");
   await form.getByLabel("새 토큰 한도").fill("2,000");
-  await expect(form.getByText("0보다 큰 숫자를 쉼표 없이 적어 주세요.")).toBeVisible();
+  await expect(form.getByText("0보다 큰 숫자를 쉼표 없이")).toBeVisible();
+  await form.getByLabel("새 토큰 한도").fill("10.5");
+  await expect(form.getByText("토큰은 소수로 적을 수 없습니다.")).toBeVisible();
   await form.getByLabel("새 토큰 한도").fill("2000");
   await form.getByLabel("사유").fill("시연 계속");
   await form.getByRole("button", { name: "중단 풀기" }).click();

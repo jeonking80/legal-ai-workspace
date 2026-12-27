@@ -65,9 +65,11 @@ def upgrade() -> None:
 
     # app_console 은 사용자의 초안을 볼 수 없다. 검토자가 아닌 사용자에게 남은 배정만
     # 주인 권한으로 풀어, 이 함수로 다른 검토자의 배정을 건드리지 못하게 한다.
+    # 반려된 초안을 다시 내는 중이면 아직 반려로 보인다. 먼저 모두 잠가 끝난 뒤의 상태를 본다.
     op.execute(
         "CREATE FUNCTION release_reviews(target uuid) RETURNS SETOF uuid LANGUAGE sql VOLATILE "
         "SECURITY DEFINER SET search_path = public, pg_temp AS $$ "
+        "SELECT 1 FROM draft_runs WHERE reviewer_id = target ORDER BY id FOR UPDATE; "
         "UPDATE draft_runs SET reviewer_id = NULL, updated_at = now() "
         "WHERE reviewer_id = target AND status NOT IN ('APPROVED', 'REJECTED') "
         "AND NOT EXISTS (SELECT 1 FROM users WHERE id = target AND role = 'reviewer') "

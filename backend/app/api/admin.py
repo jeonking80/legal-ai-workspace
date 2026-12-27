@@ -10,12 +10,13 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from app.api.deps import AdminDep, ServicesDep, require_role
 from app.api.notes import NoteBody, checked_note
 from app.core.errors import AppError
 from app.ingestion.documents import reject_unmasked
+from app.ingestion.parsers import normalize
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_role("admin"))])
 
@@ -34,9 +35,9 @@ async def audit_logs(
     svc: ServicesDep,
     start: date | None = None,
     end: date | None = None,
-    event_type: Annotated[str | None, Query(max_length=100)] = None,
+    event_type: Annotated[str | None, Query(pattern=r"^[A-Z0-9_]{1,100}$")] = None,
     actor_id: uuid.UUID | None = None,
-    before: Annotated[int | None, Query(ge=1)] = None,
+    before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
 ) -> dict[str, Any]:
     return await svc.admin.audit_logs(
         start=start, end=end, event_type=event_type, actor_id=actor_id, before=before
@@ -136,11 +137,15 @@ async def pii_rules(svc: ServicesDep) -> dict[str, Any]:
     return await svc.pii_rules.overview()
 
 
+# 문서와 똑같이 다듬는다. 폭 없는 문자를 끼워 번호 검사를 지나치지 못하게 한다.
+RuleText = Annotated[str, Field(max_length=2_000), AfterValidator(normalize)]
+
+
 class RulesBody(_ReasonBody):
     base_id: uuid.UUID
     # 개수와 길이는 저장할 때 이유와 함께 알린다. 여기서는 지나친 입력만 막는다.
-    allow_patterns: list[Annotated[str, Field(max_length=2_000)]] = Field(max_length=1_000)
-    not_person: list[Annotated[str, Field(max_length=2_000)]] = Field(max_length=5_000)
+    allow_patterns: list[RuleText] = Field(max_length=1_000)
+    not_person: list[RuleText] = Field(max_length=5_000)
 
 
 @router.post("/pii-rules", status_code=201)

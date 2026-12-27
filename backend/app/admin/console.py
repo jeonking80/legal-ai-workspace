@@ -48,9 +48,10 @@ class AdminConsole:
         query = select(AuditLog, User.name.label("actor")).outerjoin(
             User, User.id == AuditLog.actor_id
         )
-        if start:
+        # 달력의 양 끝은 하루를 더하거나 시각대를 옮기면 범위를 벗어난다. 조건이 없는 것과 같다.
+        if start and start > date.min:
             query = query.where(AuditLog.created_at >= self._midnight(start))
-        if end:
+        if end and end < date.max:
             query = query.where(AuditLog.created_at < self._midnight(end + timedelta(days=1)))
         if event_type:
             query = query.where(AuditLog.event_type == event_type)
